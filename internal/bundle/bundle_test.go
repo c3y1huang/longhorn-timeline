@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,6 +102,22 @@ func TestReadLinesMissingFile(t *testing.T) {
 		if err := b.ReadLines(name, func(Line) error { return nil }); err == nil {
 			t.Errorf("ReadLines(%q) returned no error", name)
 		}
+	}
+}
+
+func TestReadFile(t *testing.T) {
+	b := openDirBundle(t)
+
+	got, err := b.ReadFile(dmesgLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "k1\nk2"; string(got) != want {
+		t.Errorf("ReadFile(%q) = %q, want %q", dmesgLog, got, want)
+	}
+
+	if _, err := b.ReadFile("logs/missing.log"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadFile() of a missing file = %v, want fs.ErrNotExist", err)
 	}
 }
 

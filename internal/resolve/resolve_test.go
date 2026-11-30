@@ -1,0 +1,124 @@
+package resolve
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
+	"github.com/c3y1huang/longhorn-timeline/internal/event"
+)
+
+// testFiles holds two volumes. The name of the first is contained in the
+// name of the second, as in a real bundle with a restored volume.
+func testFiles() map[string]string {
+	return map[string]string{
+		"volumes.yaml":         listYAML(itemYAML("vol-1", "", "node-1"), itemYAML("res-vol-1", "", "node-1")),
+		"engines.yaml":         listYAML(itemYAML("vol-1-e-0", "vol-1", "node-1"), itemYAML("res-vol-1-e-0", "res-vol-1", "node-1")),
+		"enginefrontends.yaml": listYAML(itemYAML("vol-1-ef-0", "vol-1", "node-1"), itemYAML("res-vol-1-ef-0", "res-vol-1", "node-1")),
+		"replicas.yaml": listYAML(
+			itemYAML("vol-1-r-bbb", "vol-1", "node-2"),
+			itemYAML("res-vol-1-r-ccc", "res-vol-1", "node-3"),
+			itemYAML("vol-1-r-aaa", "vol-1", "node-1"),
+		),
+	}
+}
+
+func TestResolve(t *testing.T) {
+	v, err := Resolve(openBundle(t, testFiles()), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Name != "vol-1" || v.DataEngine != "v2" {
+		t.Errorf("volume = %q with data engine %q, want vol-1 with v2", v.Name, v.DataEngine)
+	}
+	want := []Object{
+		{Kind: event.KindVolume, Name: "vol-1", Node: "node-1"},
+		{Kind: event.KindEngine, Name: "vol-1-e-0", Node: "node-1"},
+		{Kind: event.KindEngineFrontend, Name: "vol-1-ef-0", Node: "node-1"},
+		{Kind: event.KindReplica, Name: "vol-1-r-aaa", Node: "node-1"},
+		{Kind: event.KindReplica, Name: "vol-1-r-bbb", Node: "node-2"},
+	}
+	if !slices.Equal(v.Objects, want) {
+		t.Errorf("Objects =\n%+v\nwant\n%+v", v.Objects, want)
+	}
+}
+
+func TestResolveWithoutEngineFrontendFile(t *testing.T) {
+	files := testFiles()
+	delete(files, "enginefrontends.yaml")
+
+	v, err := Resolve(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Objects) != 4 {
+		t.Errorf("got %d objects, want 4: %+v", len(v.Objects), v.Objects)
+	}
+}
+
+func TestResolveUnknownVolume(t *testing.T) {
+	_, err := Resolve(openBundle(t, testFiles()), "vol-2")
+	if err == nil || !strings.Contains(err.Error(), "vol-1, res-vol-1") {
+		t.Errorf("Resolve() error = %v, want it to list the volumes in the bundle", err)
+	}
+}
+
+func TestFind(t *testing.T) {
+	v, err := Resolve(openBundle(t, testFiles()), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		want   Object
+		wantOK bool
+	}{
+		{"vol-1", Object{Kind: event.KindVolume, Name: "vol-1", Node: "node-1"}, true},
+		{"vol-1-r-aaa", Object{Kind: event.KindReplica, Name: "vol-1-r-aaa", Node: "node-1"}, true},
+		{"vol-1-r-deleted", Object{Kind: event.KindReplica, Name: "vol-1-r-deleted", NameOnly: true}, true},
+		{"vol-1-e-9", Object{Kind: event.KindEngine, Name: "vol-1-e-9", NameOnly: true}, true},
+		{"vol-1-ef-9", Object{Kind: event.KindEngineFrontend, Name: "vol-1-ef-9", NameOnly: true}, true},
+		{"res-vol-1", Object{}, false},
+		{"res-vol-1-r-ccc", Object{}, false},
+		{"vol-10-r-aaa", Object{}, false},
+	}
+	for _, tt := range tests {
+		got, ok := v.Find(tt.name)
+		if got != tt.want || ok != tt.wantOK {
+			t.Errorf("Find(%q) = %+v, %v, want %+v, %v", tt.name, got, ok, tt.want, tt.wantOK)
+		}
+	}
+}
+
+func openBundle(t *testing.T, files map[string]string) *bundle.Bundle {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, "supportbundle_test", crDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := bundle.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return b
+}
+
+func listYAML(items ...string) string {
+	return "apiVersion: v1\nitems:\n" + strings.Join(items, "") + "kind: List\n"
+}
+
+func itemYAML(name, volumeName, nodeID string) string {
+	return fmt.Sprintf("- metadata:\n    name: %s\n  spec:\n    dataEngine: v2\n    nodeID: %s\n    volumeName: %q\n", name, nodeID, volumeName)
+}

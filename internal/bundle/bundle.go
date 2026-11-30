@@ -117,6 +117,21 @@ func (b *Bundle) ReadLines(name string, fn func(Line) error) error {
 	}
 }
 
+// ReadFile returns the whole content of a file.
+func (b *Bundle) ReadFile(name string) ([]byte, error) {
+	f, err := b.open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open bundle file %q: %w", name, err)
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read bundle file %q: %w", name, err)
+	}
+	return data, nil
+}
+
 func (b *Bundle) open(name string) (fs.File, error) {
 	zipPath, inner, isNested := strings.Cut(name, zipExt+"/")
 	if !isNested {
