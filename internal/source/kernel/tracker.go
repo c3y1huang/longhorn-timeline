@@ -44,6 +44,8 @@ const (
 // a line removes it. With the list, Tracker knows that the second line is
 // about vol-1.
 //
+// Tracker also knows the subsystem of each device. See subsystemOf.
+//
 // To use a Tracker:
 //   - Make one Tracker for each node, because each node has its own
 //     device names.
@@ -54,15 +56,24 @@ const (
 type Tracker struct {
 	volume *resolve.Volume
 
-	// targets is the list of connected devices. The key is the device
-	// name, and the value is the NQN of the target.
-	targets map[string]string
+	// devices is the list of connected devices. The key is the device
+	// name, for example nvme1.
+	devices map[string]connectedDevice
+}
+
+// connectedDevice is what a Tracker knows about a connected device.
+type connectedDevice struct {
+	nqn string // NQN of the target
+
+	// subsystem is the name of the device that the subsystem has its
+	// number from, for example nvme1. See Tracker.subsystemOf.
+	subsystem string
 }
 
 // NewTracker returns a Tracker that finds the events of the volume. Its
 // list of devices is empty.
 func NewTracker(v *resolve.Volume) *Tracker {
-	return &Tracker{volume: v, targets: map[string]string{}}
+	return &Tracker{volume: v, devices: map[string]connectedDevice{}}
 }
 
 // bootMessage is the start of the first message that the kernel writes
@@ -142,7 +153,7 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 	// A boot removes every device, but the kernel does not write a line
 	// for each one.
 	if strings.HasPrefix(line.Message, bootMessage) {
-		clear(t.targets)
+		clear(t.devices)
 		return event.Event{}, ResultNone
 	}
 	if change, ok := parseDeviceChange(line.Message); ok {
@@ -160,7 +171,8 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 	if ignoredDeviceMessage.MatchString(text) {
 		return event.Event{}, ResultNone
 	}
-	nqn, connected := t.targets[device]
+	found, connected := t.devices[device]
+	nqn := found.nqn
 
 	for _, state := range deviceStates {
 		groups := state.message.FindStringSubmatch(text)
@@ -203,9 +215,12 @@ func (t *Tracker) deviceChanged(line Line, change deviceChange) (event.Event, Re
 		// If a device is on the list, the new target replaces the old one
 		// and the old target is lost. Later lines for the device then go
 		// to the new target.
-		t.targets[change.device] = change.nqn
+		t.devices[change.device] = connectedDevice{
+			nqn:       change.nqn,
+			subsystem: t.subsystemOf(change.device, change.nqn),
+		}
 	} else {
-		delete(t.targets, change.device)
+		delete(t.devices, change.device)
 	}
 
 	fields, _, ok := t.targetFields(change.nqn)
@@ -217,6 +232,47 @@ func (t *Tracker) deviceChanged(line Line, change deviceChange) (event.Event, Re
 		fields["addr"] = change.addr
 	}
 	return deviceEvent(line, change.device, fields), ResultEvent
+}
+
+// subsystemOf returns the subsystem of a device that a line connects to
+// the target with the given NQN.
+//
+// A subsystem is the group of all devices that are connected to the same
+// target. The kernel names a block device after the subsystem, and not
+// after the device that carries its I/O:
+//
+//	nvme nvme1: new ctrl: NQN "nqn.2023-01.io.longhorn.spdk:volume-vol-1", ...
+//	nvme nvme2: new ctrl: NQN "nqn.2023-01.io.longhorn.spdk:volume-vol-1", ...
+//	block nvme1n1: no available path - failing I/O
+//
+// Here nvme1 and nvme2 are in one subsystem, and its block device is
+// nvme1n1. There is no nvme2n1.
+//
+// The kernel uses these rules, and subsystemOf follows them:
+//   - The first device that connects to a target starts a subsystem. The
+//     subsystem takes the number of that device.
+//   - A later device that connects to the same target joins the subsystem.
+//   - The subsystem keeps its number until its last device is removed,
+//     also when the first device is removed before the others.
+//
+// The result is the name of the device that the subsystem has its number
+// from, for example nvme1.
+//
+// subsystemOf is wrong in one case. The kernel writes "Removing ctrl" when
+// it starts to remove a device, and the subsystem ends a short time later.
+// If the last device of a subsystem is removed and a new device connects
+// to the same target in that time, the new device joins the old subsystem.
+// subsystemOf starts a new subsystem for it. No bundle seen so far shows
+// this case.
+func (t *Tracker) subsystemOf(device, nqn string) string {
+	for name, other := range t.devices {
+		// All devices with the same NQN are in the same subsystem, so the
+		// first one found is enough.
+		if name != device && other.nqn == nqn {
+			return other.subsystem
+		}
+	}
+	return device
 }
 
 // targetFields returns the event fields for a target: "target", and also

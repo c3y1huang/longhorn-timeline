@@ -172,6 +172,124 @@ func TestTrackerLeftOut(t *testing.T) {
 	})
 }
 
+// subsystems gives the messages to a new Tracker for the volume vol-1, in
+// order. It returns the subsystem of each device that is connected at the
+// end.
+func subsystems(messages ...string) map[string]string {
+	tracker := NewTracker(&resolve.Volume{
+		Name:    "vol-1",
+		Objects: []resolve.Object{{Kind: event.KindVolume, Name: "vol-1", Node: "node-1"}},
+	})
+	for _, message := range messages {
+		tracker.Match(Line{Message: message})
+	}
+
+	got := map[string]string{}
+	for name, device := range tracker.devices {
+		got[name] = device.subsystem
+	}
+	return got
+}
+
+func TestTrackerSubsystem(t *testing.T) {
+	const boot = "Linux version 6.12.0-160000.5-default (geeko@buildhost) (gcc (SUSE Linux) 15.1.1)"
+
+	tests := []struct {
+		name     string
+		messages []string
+		want     map[string]string
+	}{
+		{
+			name: "each target has its own subsystem",
+			messages: []string{
+				connected("nvme0", "volume-vol-1"),
+				connected("nvme1", "volume-res-vol-1"),
+			},
+			want: map[string]string{"nvme0": "nvme0", "nvme1": "nvme1"},
+		},
+		{
+			// As in a real log: nvme1 loses its target and tries to
+			// connect again, while nvme2 connects to the same target. The
+			// block device stays nvme1n1.
+			name: "second device joins the subsystem of the first",
+			messages: []string{
+				connected("nvme1", "volume-vol-1"),
+				"nvme nvme1: starting error recovery in 2 seconds",
+				"nvme nvme1: Failed reconnect attempt 1/15",
+				connected("nvme2", "volume-vol-1"),
+			},
+			want: map[string]string{"nvme1": "nvme1", "nvme2": "nvme1"},
+		},
+		{
+			name: "subsystem keeps its number after the first device is removed",
+			messages: []string{
+				connected("nvme1", "volume-vol-1"),
+				connected("nvme2", "volume-vol-1"),
+				removed("nvme1", "volume-vol-1"),
+				connected("nvme3", "volume-vol-1"),
+			},
+			want: map[string]string{"nvme2": "nvme1", "nvme3": "nvme1"},
+		},
+		{
+			// As in a real log: nvme1 is used for discovery and for a
+			// snapshot before it is used for the volume.
+			name: "device name is used again for another target",
+			messages: []string{
+				connected("nvme0", "volume-res-vol-1"),
+				`nvme nvme1: new ctrl: NQN "` + discoveryNQN + `", addr 10.42.1.21:20007`,
+				`nvme nvme1: Removing ctrl: NQN "` + discoveryNQN + `"`,
+				connected("nvme1", "vol-1-r-501dc78a-snap-snap-0f1e2d3c"),
+				removed("nvme1", "vol-1-r-501dc78a-snap-snap-0f1e2d3c"),
+				connected("nvme1", "volume-vol-1"),
+			},
+			want: map[string]string{"nvme0": "nvme0", "nvme1": "nvme1"},
+		},
+		{
+			// The subsystem of vol-1 has the number 1 and ends when nvme2
+			// is removed. The next one for vol-1 starts with nvme2.
+			name: "subsystem ends when its last device is removed",
+			messages: []string{
+				connected("nvme1", "volume-vol-1"),
+				connected("nvme2", "volume-vol-1"),
+				removed("nvme1", "volume-vol-1"),
+				removed("nvme2", "volume-vol-1"),
+				connected("nvme1", "volume-res-vol-1"),
+				connected("nvme2", "volume-vol-1"),
+			},
+			want: map[string]string{"nvme1": "nvme1", "nvme2": "nvme2"},
+		},
+		{
+			name: "boot ends every subsystem",
+			messages: []string{
+				connected("nvme1", "volume-vol-1"),
+				connected("nvme2", "volume-vol-1"),
+				boot,
+				connected("nvme1", "volume-res-vol-1"),
+			},
+			want: map[string]string{"nvme1": "nvme1"},
+		},
+		{
+			// The case where subsystemOf is wrong. In the kernel, nvme1 is
+			// not gone yet when nvme2 connects, so nvme2 joins its
+			// subsystem and the block device is nvme1n1.
+			name: "known gap: device connects while the last one is being removed",
+			messages: []string{
+				connected("nvme1", "volume-vol-1"),
+				removed("nvme1", "volume-vol-1"),
+				connected("nvme2", "volume-vol-1"),
+			},
+			want: map[string]string{"nvme2": "nvme2"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := subsystems(test.messages...); !maps.Equal(got, test.want) {
+				t.Errorf("subsystems = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestTrackerBlockDevice(t *testing.T) {
 	run(t, []step{
 		{message: "block nvme0n1: no available path - failing I/O", want: ResultNotLinked},
