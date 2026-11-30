@@ -4,11 +4,11 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
 )
 
-// An event about an NVMe device has one of these values in its field "to".
+// The event field "to" has one of these values when a device was connected
+// or removed.
 const (
 	deviceConnected = "connected"
 	deviceRemoved   = "removed"
@@ -109,45 +109,4 @@ func findTarget(nqn string, v *resolve.Volume) (target resolve.Object, snapshot 
 		return resolve.Object{}, "", false
 	}
 	return target, snapshot, true
-}
-
-// Match turns a kernel line into an event. It returns false in two cases:
-//   - The line does not say that an NVMe device was connected or removed.
-//   - The device belongs to another volume.
-//
-// The object of the event is the device, for example nvme1. The event has
-// these fields:
-//   - "to": "connected" or "removed".
-//   - "target": the Longhorn object that the device connects to.
-//   - "addr": the address of the target, for a connected device only.
-//   - "snapshot": the snapshot name, when the target is a snapshot of a
-//     replica.
-//
-// Match does not know which file the line came from. The caller must set
-// the node, file, line number, and raw text of the event.
-func Match(line Line, v *resolve.Volume) (event.Event, bool) {
-	change, ok := parseDeviceChange(line.Message)
-	if !ok {
-		return event.Event{}, false
-	}
-	target, snapshot, ok := findTarget(change.nqn, v)
-	if !ok {
-		return event.Event{}, false
-	}
-
-	fields := map[string]string{"to": change.to, "target": target.Name}
-	if change.addr != "" {
-		fields["addr"] = change.addr
-	}
-	if snapshot != "" {
-		fields["snapshot"] = snapshot
-	}
-	return event.Event{
-		Time:   line.Time,
-		Source: event.SourceKernel,
-		Kind:   event.KindNVMe,
-		Object: change.device,
-		Type:   event.TypeState,
-		Fields: fields,
-	}, true
 }

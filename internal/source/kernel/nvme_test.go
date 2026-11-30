@@ -61,7 +61,9 @@ func TestParseDeviceChange(t *testing.T) {
 	}
 }
 
-func TestMatch(t *testing.T) {
+// A line that connects or removes a device names its target, so each line
+// is tested on its own, with a new Tracker.
+func TestTrackerDeviceChange(t *testing.T) {
 	at := time.Date(2026, 11, 25, 7, 25, 17, 548123000, time.UTC)
 	volume := &resolve.Volume{
 		Name: "vol-1",
@@ -128,15 +130,18 @@ func TestMatch(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := Match(Line{Time: at, Message: tt.message}, volume)
+			got, result := NewTracker(volume).Match(Line{Time: at, Message: tt.message})
 			if tt.want == nil {
-				if ok {
-					t.Fatalf("Match() returned the event %+v, want no event", got)
+				if result != ResultNone {
+					t.Fatalf("Match() = %+v, result %d, want no event", got, result)
 				}
 				return
 			}
-			if !ok {
-				t.Fatal("Match() returned no event")
+			if result != ResultEvent {
+				t.Fatalf("Match() result = %d, want an event", result)
+			}
+			if len(got.InferredFields) != 0 {
+				t.Errorf("InferredFields = %v, want none", got.InferredFields)
 			}
 			if !maps.Equal(got.Fields, tt.want) {
 				t.Errorf("Fields = %v, want %v", got.Fields, tt.want)

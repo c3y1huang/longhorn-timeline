@@ -1,0 +1,248 @@
+package kernel
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/c3y1huang/longhorn-timeline/internal/event"
+	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+)
+
+// Result is what Tracker.Match found in a kernel line.
+type Result int
+
+const (
+	// ResultNone is a line that is not about the volume, or a line that
+	// the timeline never shows.
+	ResultNone Result = iota
+
+	// ResultEvent is a line that is an event of the volume.
+	ResultEvent
+
+	// ResultLeftOut is a line about a device of the volume that is not an
+	// event, because no pattern matches its message.
+	ResultLeftOut
+
+	// ResultNotLinked is a line that reports a problem with a device, but
+	// the tool does not know which volume the device belongs to.
+	ResultNotLinked
+)
+
+// Tracker finds the kernel lines of one node that are about one volume.
+//
+// The kernel log names devices, such as nvme1, and not volumes. Only the
+// line that connects a device says what the device is connected to:
+//
+//	nvme nvme1: new ctrl: NQN "nqn.2023-01.io.longhorn.spdk:volume-vol-1", addr 10.42.1.21:20013
+//
+// Later lines name only the device:
+//
+//	nvme nvme1: starting error recovery in 2 seconds
+//
+// Tracker keeps a list of the connected devices and their targets. It adds
+// a device when a line connects it, and takes the device off the list when
+// a line removes it. With the list, Tracker knows that the second line is
+// about vol-1.
+//
+// To use a Tracker:
+//   - Make one Tracker for each node, because each node has its own
+//     device names.
+//   - Give it every kernel line of the node, in the order of LogFiles.
+//     After a device is removed, the kernel gives its name to the next
+//     device, which often belongs to another volume. Tracker must see
+//     those lines too.
+type Tracker struct {
+	volume *resolve.Volume
+
+	// targets is the list of connected devices. The key is the device
+	// name, and the value is the NQN of the target.
+	targets map[string]string
+}
+
+// NewTracker returns a Tracker that finds the events of the volume. Its
+// list of devices is empty.
+func NewTracker(v *resolve.Volume) *Tracker {
+	return &Tracker{volume: v, targets: map[string]string{}}
+}
+
+// bootMessage is the start of the first message that the kernel writes
+// after a boot.
+const bootMessage = "Linux version "
+
+// deviceMessage matches a kernel message that starts with the name of an
+// NVMe device. It has two groups: the device name, and the text after it.
+var deviceMessage = regexp.MustCompile(`^nvme (nvme\d+): (.*)$`)
+
+// deviceStates lists the device messages that become events:
+//
+//	nvme nvme1: starting error recovery in 2 seconds
+//	nvme nvme1: failed nvme_keep_alive_end_io error=10
+//	nvme nvme1: Failed reconnect attempt 1/15
+//	nvme nvme1: Successfully reconnected (attempt 3/15)
+//
+// Each row has a pattern for the text after the device name, and the value
+// of the event field "to". A named group such as (?P<attempt>...) is saved
+// as the event field "attempt".
+var deviceStates = []struct {
+	message *regexp.Regexp
+	to      string
+}{
+	{regexp.MustCompile(`^starting error recovery(?: in \d+ seconds)?$`), "error recovery"},
+	{regexp.MustCompile(`^failed nvme_keep_alive_end_io error=(?P<error>-?\d+)$`), "keep-alive failed"},
+	{regexp.MustCompile(`^Failed reconnect attempt (?P<attempt>\d+(?:/\d+)?)$`), "reconnect failed"},
+	{regexp.MustCompile(`^Successfully reconnected \(attempt (?P<attempt>\d+/\d+)\)$`), "reconnected"},
+}
+
+// ignoredDeviceMessage matches the device messages that never become
+// events. Each one has a reason:
+//
+//	Reconnecting in 2 seconds...             the failed attempt before it is an event
+//	failed to connect socket: -111           the failed attempt after it is an event
+//	creating 4 I/O queues.                   comes before the line that connects the device
+//	mapped 4/0/0 default/read/poll queues.   comes before the line that connects the device
+//	Property Set error: 880, offset 0x14     comes after the line that removes the device
+var ignoredDeviceMessage = regexp.MustCompile(`^(?:` +
+	`Reconnecting in \d+ seconds\.\.\.|` +
+	`failed to connect socket: -?\d+|` +
+	`creating \d+ I/O queues\.|` +
+	`mapped \d+/\d+/\d+ default/read/poll queues\.|` +
+	`Property Set error: -?\d+, offset 0x[0-9a-f]+` +
+	`)$`)
+
+// blockDeviceError matches a message about failed I/O on a block device:
+//
+//	block nvme0n1: no available path - failing I/O
+//	block nvme0n1: no usable path - requeuing I/O
+//	Buffer I/O error on dev nvme0n1, logical block 0, async page read
+//
+// nvme0n1 is the name of a block device. It is not a device name such as
+// nvme1, and the tool has no rule yet to find the device from it.
+var blockDeviceError = regexp.MustCompile(`^(?:block nvme\d+n\d+: no (?:available|usable) path |Buffer I/O error on dev nvme\d+n\d+,)`)
+
+// Match reads one kernel line. If the line is an event of the volume, Match
+// returns the event and ResultEvent. If not, the Result says why.
+//
+// The object of the event is the device, for example nvme1. The event has
+// these fields:
+//   - "to": the new state of the device. It is "connected", "removed", or
+//     a value in deviceStates.
+//   - "target": the Longhorn object that the device is connected to.
+//   - "snapshot": the snapshot name, when the target is a snapshot of a
+//     replica.
+//   - "addr": the address of the target, in a "connected" event only.
+//   - The fields of the message, such as "attempt".
+//
+// Only a line that connects or removes a device names the target. For any
+// other line, Match copies "target" and "snapshot" from its list of
+// devices, and names them in InferredFields.
+//
+// Match does not know which file the line came from. The caller must set
+// the node, file, line number, and raw text of the event.
+func (t *Tracker) Match(line Line) (event.Event, Result) {
+	// A boot removes every device, but the kernel does not write a line
+	// for each one.
+	if strings.HasPrefix(line.Message, bootMessage) {
+		clear(t.targets)
+		return event.Event{}, ResultNone
+	}
+	if change, ok := parseDeviceChange(line.Message); ok {
+		return t.deviceChanged(line, change)
+	}
+	if blockDeviceError.MatchString(line.Message) {
+		return event.Event{}, ResultNotLinked
+	}
+
+	m := deviceMessage.FindStringSubmatch(line.Message)
+	if m == nil {
+		return event.Event{}, ResultNone
+	}
+	device, text := m[1], m[2]
+	if ignoredDeviceMessage.MatchString(text) {
+		return event.Event{}, ResultNone
+	}
+	nqn, connected := t.targets[device]
+
+	for _, state := range deviceStates {
+		groups := state.message.FindStringSubmatch(text)
+		if groups == nil {
+			continue
+		}
+		if !connected {
+			return event.Event{}, ResultNotLinked
+		}
+		fields, inferred, ok := t.targetFields(nqn)
+		if !ok {
+			return event.Event{}, ResultNone
+		}
+		fields["to"] = state.to
+		for i, group := range state.message.SubexpNames() {
+			if group != "" && groups[i] != "" {
+				fields[group] = groups[i]
+			}
+		}
+		e := deviceEvent(line, device, fields)
+		e.InferredFields = inferred
+		return e, ResultEvent
+	}
+
+	// The message is not in deviceStates. It is left out if the device
+	// belongs to the volume.
+	if _, _, ok := t.targetFields(nqn); connected && ok {
+		return event.Event{}, ResultLeftOut
+	}
+	return event.Event{}, ResultNone
+}
+
+// deviceChanged updates the list of devices after a device was connected
+// or removed. It returns an event if the target belongs to the volume.
+func (t *Tracker) deviceChanged(line Line, change deviceChange) (event.Event, Result) {
+	if change.to == deviceConnected {
+		// Match empties the list at a boot. With that rule, a device that
+		// a line connects is never on the list, in any bundle seen so far.
+		//
+		// If a device is on the list, the new target replaces the old one
+		// and the old target is lost. Later lines for the device then go
+		// to the new target.
+		t.targets[change.device] = change.nqn
+	} else {
+		delete(t.targets, change.device)
+	}
+
+	fields, _, ok := t.targetFields(change.nqn)
+	if !ok {
+		return event.Event{}, ResultNone
+	}
+	fields["to"] = change.to
+	if change.addr != "" {
+		fields["addr"] = change.addr
+	}
+	return deviceEvent(line, change.device, fields), ResultEvent
+}
+
+// targetFields returns the event fields for a target: "target", and also
+// "snapshot" if the target is a snapshot of a replica. It also returns the
+// names of those fields in alphabetical order, for InferredFields.
+//
+// targetFields returns false if the target does not belong to the volume.
+func (t *Tracker) targetFields(nqn string) (fields map[string]string, names []string, ok bool) {
+	target, snapshot, ok := findTarget(nqn, t.volume)
+	if !ok {
+		return nil, nil, false
+	}
+	if snapshot == "" {
+		return map[string]string{"target": target.Name}, []string{"target"}, true
+	}
+	return map[string]string{"target": target.Name, "snapshot": snapshot}, []string{"snapshot", "target"}, true
+}
+
+// deviceEvent returns an event about an NVMe device.
+func deviceEvent(line Line, device string, fields map[string]string) event.Event {
+	return event.Event{
+		Time:   line.Time,
+		Source: event.SourceKernel,
+		Kind:   event.KindNVMe,
+		Object: device,
+		Type:   event.TypeState,
+		Fields: fields,
+	}
+}
