@@ -8,6 +8,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
+	"github.com/c3y1huang/longhorn-timeline/internal/render"
+	"github.com/c3y1huang/longhorn-timeline/internal/timeline"
 )
 
 var errNotImplemented = errors.New("not implemented")
@@ -55,11 +59,25 @@ func newShowCmd() *cobra.Command {
 		Use:   "show",
 		Short: "Print the merged timeline for one volume",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !slices.Contains(outputFormats, outputFormat) {
 				return fmt.Errorf("invalid --output %q: must be one of %s", outputFormat, strings.Join(outputFormats, ", "))
 			}
-			return fmt.Errorf("show --bundle %q --volume %q: %w", bundlePath, volumeName, errNotImplemented)
+
+			b, err := bundle.Open(bundlePath)
+			if err != nil {
+				return err
+			}
+			defer b.Close()
+
+			t, err := timeline.Build(b, volumeName)
+			if err != nil {
+				return err
+			}
+			if outputFormat == "json" {
+				return render.JSON(cmd.OutOrStdout(), t)
+			}
+			return render.Text(cmd.OutOrStdout(), t)
 		},
 	}
 	cmd.Flags().StringVar(&bundlePath, "bundle", "", "path to the support bundle (zip file or extracted directory)")

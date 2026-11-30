@@ -42,13 +42,13 @@ var linkedKinds = []struct {
 
 // Object is a volume, or an engine, engine frontend, or replica that is linked to it.
 type Object struct {
-	Kind event.Kind // volume, engine, enginefrontend, or replica
-	Name string     // object name, for example vol-1-e-0
-	Node string     // node the object was on when the bundle was collected
+	Kind event.Kind `json:"kind"` // volume, engine, enginefrontend, or replica
+	Name string     `json:"name"` // object name, for example vol-1-e-0
+	Node string     `json:"node"` // node the object was on when the bundle was collected
 
 	// NameOnly is true when the object is not in the bundle's YAML.
 	// The tool recognized it by its name, so Node is empty.
-	NameOnly bool
+	NameOnly bool `json:"nameOnly,omitempty"`
 }
 
 // Volume is a Longhorn volume together with its objects.

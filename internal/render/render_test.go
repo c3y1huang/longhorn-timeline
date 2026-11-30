@@ -3,11 +3,30 @@ package render
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
+	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+	"github.com/c3y1huang/longhorn-timeline/internal/timeline"
 )
+
+// testTimeline is the timeline of vol-1 with the given events.
+func testTimeline(events []event.Event) *timeline.Timeline {
+	return &timeline.Timeline{
+		Volume:     "vol-1",
+		DataEngine: "v2",
+		Objects: []resolve.Object{
+			{Kind: event.KindVolume, Name: "vol-1", Node: "node-1"},
+			{Kind: event.KindEngine, Name: "vol-1-e-0", Node: "node-1"},
+			{Kind: event.KindReplica, Name: "vol-1-r-aaa", Node: "node-2"},
+		},
+		LogFiles:     []string{"logs/manager-1.log", "logs/manager-2.log"},
+		LinesLeftOut: 7,
+		Events:       events,
+	}
+}
 
 func at(clock string) time.Time {
 	t, err := time.Parse(time.RFC3339Nano, "2026-11-25T"+clock+"Z")
@@ -49,7 +68,13 @@ func testEvents() []event.Event {
 }
 
 func TestText(t *testing.T) {
-	const want = `TIME                       NODE    SOURCE   KIND     OBJECT       CHANGE
+	const want = `Volume:     vol-1 (data engine v2)
+Objects:    engines: 1, engine frontends: 0, replicas: 1
+Log files:  2 (longhorn-manager)
+Events:     4 (1 out of order, marked with *)
+Left out:   7 (log lines that mention the volume but are not events)
+
+TIME                       NODE    SOURCE   KIND     OBJECT       CHANGE
 2026-11-25T07:25:11.287Z   node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 2026-11-25T07:25:13.296Z   node-1  manager  volume   vol-1        state: attached, node=node-1
 2026-11-25T07:25:12.500Z*  node-1  manager  engine   vol-1-e-0    restore: restarted, backup=backup-123, error="failed to read block"
@@ -58,7 +83,7 @@ func TestText(t *testing.T) {
 * The time is earlier than a previous event from the same log file.
 `
 	var out bytes.Buffer
-	if err := Text(&out, testEvents()); err != nil {
+	if err := Text(&out, testTimeline(testEvents())); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != want {
@@ -67,11 +92,17 @@ func TestText(t *testing.T) {
 }
 
 func TestTextWithoutOutOfOrderEvents(t *testing.T) {
-	const want = `TIME                      NODE    SOURCE   KIND     OBJECT       CHANGE
+	const want = `Volume:     vol-1 (data engine v2)
+Objects:    engines: 1, engine frontends: 0, replicas: 1
+Log files:  2 (longhorn-manager)
+Events:     1
+Left out:   7 (log lines that mention the volume but are not events)
+
+TIME                      NODE    SOURCE   KIND     OBJECT       CHANGE
 2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 `
 	var out bytes.Buffer
-	if err := Text(&out, testEvents()[:1]); err != nil {
+	if err := Text(&out, testTimeline(testEvents()[:1])); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != want {
@@ -79,14 +110,24 @@ func TestTextWithoutOutOfOrderEvents(t *testing.T) {
 	}
 }
 
-func TestTextWithoutEvents(t *testing.T) {
-	const want = "TIME  NODE  SOURCE  KIND  OBJECT  CHANGE\n"
+// An old bundle may not say which data engine a volume uses.
+func TestTextWithoutEventsAndDataEngine(t *testing.T) {
+	const want = `Volume:     vol-1
+Objects:    engines: 1, engine frontends: 0, replicas: 1
+Log files:  2 (longhorn-manager)
+Events:     0
+Left out:   7 (log lines that mention the volume but are not events)
+
+TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
+`
+	tl := testTimeline(nil)
+	tl.DataEngine = ""
 	var out bytes.Buffer
-	if err := Text(&out, nil); err != nil {
+	if err := Text(&out, tl); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != want {
-		t.Errorf("Text() = %q, want %q", got, want)
+		t.Errorf("Text() =\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -94,7 +135,7 @@ func TestTextShowsTimeInUTC(t *testing.T) {
 	e := testEvents()[0]
 	e.Time = e.Time.In(time.FixedZone("UTC+8", 8*60*60))
 	var out bytes.Buffer
-	if err := Text(&out, []event.Event{e}); err != nil {
+	if err := Text(&out, testTimeline([]event.Event{e})); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Contains(out.Bytes(), []byte("2026-11-25T07:25:11.287Z ")) {
@@ -127,6 +168,30 @@ func TestJSON(t *testing.T) {
 	events[0].Raw = `msg="FromBackup:nfs://host/store?backup=b-1&volume=vol-1 <nil>"`
 
 	const want = `{
+  "volume": "vol-1",
+  "dataEngine": "v2",
+  "objects": [
+    {
+      "kind": "volume",
+      "name": "vol-1",
+      "node": "node-1"
+    },
+    {
+      "kind": "engine",
+      "name": "vol-1-e-0",
+      "node": "node-1"
+    },
+    {
+      "kind": "replica",
+      "name": "vol-1-r-aaa",
+      "node": "node-2"
+    }
+  ],
+  "logFiles": [
+    "logs/manager-1.log",
+    "logs/manager-2.log"
+  ],
+  "linesLeftOut": 7,
   "events": [
     {
       "time": "2026-11-25T07:25:12.5Z",
@@ -167,7 +232,7 @@ func TestJSON(t *testing.T) {
 }
 `
 	var out bytes.Buffer
-	if err := JSON(&out, events); err != nil {
+	if err := JSON(&out, testTimeline(events)); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != want {
@@ -176,13 +241,12 @@ func TestJSON(t *testing.T) {
 }
 
 func TestJSONWithoutEvents(t *testing.T) {
-	const want = "{\n  \"events\": []\n}\n"
 	var out bytes.Buffer
-	if err := JSON(&out, nil); err != nil {
+	if err := JSON(&out, testTimeline([]event.Event{})); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != want {
-		t.Errorf("JSON() = %q, want %q", got, want)
+	if got := out.String(); !strings.HasSuffix(got, "  \"events\": []\n}\n") {
+		t.Errorf("JSON() =\n%s\nwant it to end with an empty list of events", got)
 	}
 }
 
@@ -194,10 +258,10 @@ var errWrite = errors.New("write failed")
 func (failingWriter) Write([]byte) (int, error) { return 0, errWrite }
 
 func TestWriteErrorIsReturned(t *testing.T) {
-	if err := Text(failingWriter{}, testEvents()); !errors.Is(err, errWrite) {
+	if err := Text(failingWriter{}, testTimeline(testEvents())); !errors.Is(err, errWrite) {
 		t.Errorf("Text() error = %v, want %v", err, errWrite)
 	}
-	if err := JSON(failingWriter{}, testEvents()); !errors.Is(err, errWrite) {
+	if err := JSON(failingWriter{}, testTimeline(testEvents())); !errors.Is(err, errWrite) {
 		t.Errorf("JSON() error = %v, want %v", err, errWrite)
 	}
 }
