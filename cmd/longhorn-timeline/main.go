@@ -88,19 +88,25 @@ func newListCmd() *cobra.Command {
 			return fmt.Errorf("list --bundle %q: %w", bundlePath, errNotImplemented)
 		},
 	}
-	cmd.Flags().StringVar(&bundlePath, "bundle", "", "path to the support bundle (zip file or extracted directory)")
+	cmd.Flags().StringVarP(&bundlePath, "bundle", "b", "", "path to the support bundle (zip file or extracted directory)")
 	_ = cmd.MarkFlagRequired("bundle")
 	return cmd
 }
 
 func newShowCmd() *cobra.Command {
-	var bundlePath, volumeName, outputFormat string
+	var bundlePath, outputFormat string
 
 	cmd := &cobra.Command{
-		Use:   "show",
-		Short: "Print the merged timeline for one volume",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:     "show VOLUME",
+		Short:   "Print the merged timeline for one volume",
+		Example: "  longhorn-timeline show vol-1 --bundle supportbundle.zip",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 1 {
+				return fmt.Errorf("show needs one volume name, but got %d", len(args))
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if !slices.Contains(outputFormats, outputFormat) {
 				return fmt.Errorf("invalid --output %q: must be one of %s", outputFormat, strings.Join(outputFormats, ", "))
 			}
@@ -111,7 +117,7 @@ func newShowCmd() *cobra.Command {
 			}
 			defer b.Close()
 
-			t, err := timeline.Build(b, volumeName)
+			t, err := timeline.Build(b, args[0])
 			if err != nil {
 				return err
 			}
@@ -121,10 +127,8 @@ func newShowCmd() *cobra.Command {
 			return render.Text(cmd.OutOrStdout(), t)
 		},
 	}
-	cmd.Flags().StringVar(&bundlePath, "bundle", "", "path to the support bundle (zip file or extracted directory)")
-	cmd.Flags().StringVar(&volumeName, "volume", "", "name of the volume to show")
-	cmd.Flags().StringVar(&outputFormat, "output", "text", "output format: "+strings.Join(outputFormats, ", "))
+	cmd.Flags().StringVarP(&bundlePath, "bundle", "b", "", "path to the support bundle (zip file or extracted directory)")
+	cmd.Flags().StringVarP(&outputFormat, "output", "o", "text", "output format: "+strings.Join(outputFormats, ", "))
 	_ = cmd.MarkFlagRequired("bundle")
-	_ = cmd.MarkFlagRequired("volume")
 	return cmd
 }
