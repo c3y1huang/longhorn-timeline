@@ -149,6 +149,49 @@ func TestBuild(t *testing.T) {
 	if !slices.Equal(rows(got.Events), want) {
 		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
 	}
+	if !slices.Equal(got.ShownSources, Sources) {
+		t.Errorf("ShownSources = %v, want %v", got.ShownSources, Sources)
+	}
+}
+
+func TestShowOnly(t *testing.T) {
+	managerEvent := event.Event{Source: event.SourceManager, Object: "vol-1"}
+	kernelEvent := event.Event{Source: event.SourceKernel, Object: "nvme1"}
+
+	tests := []struct {
+		name        string
+		sources     []event.Source
+		wantSources []event.Source
+		wantObjects []string
+	}{
+		{"one source", []event.Source{event.SourceManager}, []event.Source{event.SourceManager}, []string{"vol-1", "vol-1"}},
+		{"a source given twice", []event.Source{event.SourceKernel, event.SourceKernel}, []event.Source{event.SourceKernel}, []string{"nvme1"}},
+		{"all sources in another order", []event.Source{event.SourceKernel, event.SourceManager}, Sources, []string{"vol-1", "nvme1", "vol-1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tl := &Timeline{
+				LogSources: []LogSource{{Events: 2}, {Events: 1}},
+				Events:     []event.Event{managerEvent, kernelEvent, managerEvent},
+			}
+			tl.ShowOnly(tt.sources)
+
+			if !slices.Equal(tl.ShownSources, tt.wantSources) {
+				t.Errorf("ShownSources = %v, want %v", tl.ShownSources, tt.wantSources)
+			}
+			var objects []string
+			for _, e := range tl.Events {
+				objects = append(objects, e.Object)
+			}
+			if !slices.Equal(objects, tt.wantObjects) {
+				t.Errorf("events are of %v, want %v", objects, tt.wantObjects)
+			}
+			// The counts of what the tool read stay as they were.
+			if tl.LogSources[0].Events != 2 || tl.LogSources[1].Events != 1 {
+				t.Errorf("LogSources events = %d and %d, want 2 and 1", tl.LogSources[0].Events, tl.LogSources[1].Events)
+			}
+		})
+	}
 }
 
 // A bundle without system logs has no kernel events. The timeline names

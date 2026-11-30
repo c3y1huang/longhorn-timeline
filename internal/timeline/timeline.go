@@ -29,6 +29,10 @@ type Timeline struct {
 	// files the bundle has and what the tool found in them.
 	LogSources []LogSource `json:"logSources"`
 
+	// ShownSources lists the log sources whose events are in Events. It
+	// is all of Sources unless ShowOnly removed the events of some.
+	ShownSources []event.Source `json:"shownSources"`
+
 	// NodesWithoutKernelLog lists the nodes whose kernel log the tool did
 	// not read. The timeline has no kernel events from these nodes,
 	// whatever happened on them.
@@ -103,6 +107,10 @@ const (
 	systemLogNotRead = "system log not read: "
 )
 
+// Sources lists the log sources that Build reads, in the order of
+// Timeline.LogSources.
+var Sources = []event.Source{event.SourceManager, event.SourceKernel}
+
 // Build reads the bundle and returns the timeline of one volume.
 //
 // It does these steps:
@@ -143,9 +151,27 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		DataEngine:            v.DataEngine,
 		Objects:               v.Objects,
 		LogSources:            []LogSource{managerLogs, kernelLogs},
+		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
 		Events:                events,
 	}, nil
+}
+
+// ShowOnly removes the events that do not come from the given log sources.
+//
+// It sets ShownSources to the given sources, in the order of Sources and
+// without duplicates. LogSources does not change: it still says what the
+// tool read, including the number of events that are now hidden.
+func (t *Timeline) ShowOnly(sources []event.Source) {
+	t.ShownSources = []event.Source{}
+	for _, s := range Sources {
+		if slices.Contains(sources, s) {
+			t.ShownSources = append(t.ShownSources, s)
+		}
+	}
+	t.Events = slices.DeleteFunc(t.Events, func(e event.Event) bool {
+		return !slices.Contains(t.ShownSources, e.Source)
+	})
 }
 
 // readManagerLogs reads the longhorn-manager logs and returns the events of

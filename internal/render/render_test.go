@@ -44,6 +44,7 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 				LinesFromOtherPrograms: &fromOtherPrograms,
 			},
 		},
+		ShownSources:          []event.Source{event.SourceManager, event.SourceKernel},
 		NodesWithoutKernelLog: []timeline.NodeWithoutLog{},
 		Events:                events,
 	}
@@ -117,6 +118,29 @@ TIME                       NODE    SOURCE   KIND     OBJECT       CHANGE
 `
 	var out bytes.Buffer
 	if err := Text(&out, testTimeline(testEvents())); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != want {
+		t.Errorf("Text() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The kernel events are hidden. The text says how many there are, and the
+// log source table does not change.
+func TestTextWithHiddenSource(t *testing.T) {
+	const want = `Volume:   vol-1 (data engine v2)
+Objects:  engines: 1, engine frontends: 0, replicas: 1
+Events:   1
+Hidden:   0 kernel events
+` + summary + `
+TIME                      NODE    SOURCE   KIND     OBJECT       CHANGE
+2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
+`
+	tl := testTimeline(testEvents()[:1])
+	tl.ShownSources = []event.Source{event.SourceManager}
+
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != want {
@@ -275,6 +299,10 @@ func TestJSON(t *testing.T) {
       "linesFromOtherPrograms": 6
     }
   ],
+  "shownSources": [
+    "manager",
+    "kernel"
+  ],
   "nodesWithoutKernelLog": [],
   "events": [
     {
@@ -349,6 +377,10 @@ func TestJSONRareCountsAndNodes(t *testing.T) {
       "linesNotParsed": 1,
       "linesRepeated": 4
     }
+  ],
+  "shownSources": [
+    "manager",
+    "kernel"
   ],
   "nodesWithoutKernelLog": [
     {

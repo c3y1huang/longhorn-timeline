@@ -53,6 +53,9 @@ OTHER PROGRAMS  system log lines from other programs that mention the volume; th
 //	2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 //
 // It applies these rules:
+//   - A "Hidden" line follows the "Events" line for each log source that
+//     is not in ShownSources, for example "Hidden:   8 kernel events".
+//     The events table does not have these events.
 //   - The log source table has the same first three columns as the table
 //     that ContentsText prints. FILES includes the files that the tool
 //     does not read, and SKIPPED is the number of those files.
@@ -78,8 +81,14 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	if outOfOrder > 0 {
 		events += fmt.Sprintf(" (%d out of order, marked with *)", outOfOrder)
 	}
-	if _, err := fmt.Fprintf(w, "Volume:   %s\nObjects:  %s\nEvents:   %s\n\n",
-		volume, objectCounts(t.Objects), events); err != nil {
+	hidden := ""
+	for _, logs := range t.LogSources {
+		if !slices.Contains(t.ShownSources, logs.Source) {
+			hidden += fmt.Sprintf("Hidden:   %d %s events\n", logs.Events, logs.Source)
+		}
+	}
+	if _, err := fmt.Fprintf(w, "Volume:   %s\nObjects:  %s\nEvents:   %s\n%s\n",
+		volume, objectCounts(t.Objects), events, hidden); err != nil {
 		return err
 	}
 
@@ -202,6 +211,7 @@ func quoteIfNeeded(value string) string {
 //	    {"source": "manager", "files": [{"path": "...", "node": "node-1"}], "events": 21, "linesLeftOut": 60},
 //	    {"source": "kernel", "files": [...], "events": 8, "linesLeftOut": 0, "linesNotLinked": 0, "linesFromOtherPrograms": 6}
 //	  ],
+//	  "shownSources": ["manager", "kernel"],
 //	  "nodesWithoutKernelLog": [{"node": "node-3", "reason": "no system log"}],
 //	  "events": [
 //	    {"time": "2026-11-25T07:25:11.287315024Z", "node": "node-2", ...}
