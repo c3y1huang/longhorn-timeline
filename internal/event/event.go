@@ -36,6 +36,7 @@ const (
 	TypeRobustness Type = "robustness"
 	TypeOwner      Type = "owner"
 	TypePort       Type = "port"
+	TypeRestore    Type = "restore"
 )
 
 // Event is one state change, together with the log line it came from.

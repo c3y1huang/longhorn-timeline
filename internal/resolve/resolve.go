@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -120,6 +121,23 @@ func (v *Volume) Find(name string) (Object, bool) {
 		}
 	}
 	return Object{}, false
+}
+
+// objectName matches a word that can be an object name, such as vol-1-r-aaa.
+var objectName = regexp.MustCompile(`[a-z0-9]([a-z0-9.-]*[a-z0-9])?`)
+
+// MentionedIn reports whether the text has the name of the volume or of
+// one of its objects.
+//
+// The name must be a whole word. The volume vol-1 is not mentioned in a
+// text about res-vol-1 or about vol-10.
+func (v *Volume) MentionedIn(text string) bool {
+	for _, word := range objectName.FindAllString(text, -1) {
+		if _, ok := v.Find(word); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // item is one object in a YAML file. It has only the fields this package uses.

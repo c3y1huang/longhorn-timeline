@@ -95,6 +95,39 @@ func TestFind(t *testing.T) {
 	}
 }
 
+func TestMentionedIn(t *testing.T) {
+	v, err := Resolve(openBundle(t, testFiles()), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{`MountVolume.WaitForAttach succeeded for volume "vol-1"`, true},
+		{"Creating new Replica vol-1-r-aaa", true},
+		{"Deleted replica vol-1-r-deleted.", true},
+		{"GET /v1/volumes/vol-1 HTTP/1.1", true},
+		{"/dev/mapper/vol-1: File exists", true},
+		{"volumeName:kubernetes.io/csi/driver.longhorn.io^vol-1 podName:", true},
+
+		// The name of the volume is part of another name.
+		{"Volume got new owner for res-vol-1", false},
+		{"Creating new Replica res-vol-1-r-ccc", false},
+		{"Instance vol-10-e-0 is running", false},
+		{"Started share-manager-vol-1", false},
+
+		{"Webhook leader elected: node-2", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := v.MentionedIn(tt.text); got != tt.want {
+			t.Errorf("MentionedIn(%q) = %v, want %v", tt.text, got, tt.want)
+		}
+	}
+}
+
 // openBundle writes the files into a new bundle directory and opens it.
 // The file names are paths from the bundle root.
 func openBundle(t *testing.T, files map[string]string) *bundle.Bundle {
