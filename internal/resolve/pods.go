@@ -1,12 +1,6 @@
 package resolve
 
-import (
-	"fmt"
-
-	"go.yaml.in/yaml/v3"
-
-	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
-)
+import "github.com/c3y1huang/longhorn-timeline/internal/bundle"
 
 // podsFile is where the bundle lists the pods of the longhorn-system namespace.
 const podsFile = "yamls/namespaced/longhorn-system/v1/pods.yaml"
@@ -20,11 +14,6 @@ const podsFile = "yamls/namespaced/longhorn-system/v1/pods.yaml"
 //
 // PodNodes returns an error if the bundle has no pods.yaml.
 func PodNodes(b *bundle.Bundle) (map[string]string, error) {
-	data, err := b.ReadFile(podsFile)
-	if err != nil {
-		return nil, err
-	}
-
 	var list struct {
 		Items []struct {
 			Metadata struct {
@@ -35,8 +24,8 @@ func PodNodes(b *bundle.Bundle) (map[string]string, error) {
 			} `yaml:"spec"`
 		} `yaml:"items"`
 	}
-	if err := yaml.Unmarshal(data, &list); err != nil {
-		return nil, fmt.Errorf("parse bundle file %q: %w", podsFile, err)
+	if err := b.ReadYAML(podsFile, &list); err != nil {
+		return nil, err
 	}
 
 	nodes := make(map[string]string, len(list.Items))

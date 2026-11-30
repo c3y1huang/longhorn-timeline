@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 )
@@ -157,19 +155,15 @@ type item struct {
 // If the file does not exist, readItems returns no objects and no error.
 // A bundle without V2 volumes may have no enginefrontends.yaml.
 func readItems(b *bundle.Bundle, file string) ([]item, error) {
-	data, err := b.ReadFile(crDir + file)
+	var list struct {
+		Items []item `yaml:"items"`
+	}
+	err := b.ReadYAML(crDir+file, &list)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
-	}
-
-	var list struct {
-		Items []item `yaml:"items"`
-	}
-	if err := yaml.Unmarshal(data, &list); err != nil {
-		return nil, fmt.Errorf("parse bundle file %q: %w", crDir+file, err)
 	}
 	return list.Items, nil
 }
