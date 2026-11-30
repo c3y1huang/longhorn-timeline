@@ -1,6 +1,9 @@
 package timeline
 
 import (
+	"archive/zip"
+	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,10 +13,12 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+	"github.com/c3y1huang/longhorn-timeline/internal/source"
 )
 
 const (
-	crDir = "yamls/namespaced/longhorn-system/longhorn.io/v1beta2/"
+	crDir    = "yamls/namespaced/longhorn-system/longhorn.io/v1beta2/"
+	podsFile = "yamls/namespaced/longhorn-system/v1/pods.yaml"
 
 	logA = "logs/longhorn-system/longhorn-manager-aaa/longhorn-manager.log"
 	logB = "logs/longhorn-system/longhorn-manager-bbb/longhorn-manager.log"
@@ -25,24 +30,81 @@ const (
 	otherVolLine = `2026-11-25T07:24:36.300Z time="2026-11-25T07:24:36.3Z" level=info msg="Volume got new owner node-1" owner= state= volume=res-vol-1`
 	httpLine     = `2026-11-25T07:24:37.000Z 10.42.0.1 - - [25/Nov/2026:07:24:37 +0000] "GET /v1/volumes/vol-1 HTTP/1.1" 200 4096`
 	unrelated    = `2026-11-25T07:24:37.500Z time="2026-11-25T07:24:37.5Z" level=info msg="Webhook leader elected: node-2"`
+
+	// Lines of a system log. The device nvme1 is connected to vol-1.
+	kernelConnect   = `2026-11-25T07:24:35.000000+00:00 node-1 kernel: [T100] nvme nvme1: new ctrl: NQN "nqn.2023-01.io.longhorn.spdk:volume-vol-1", addr 10.42.1.21:20013`
+	kernelRecovery  = `2026-11-25T07:24:38.500000+00:00 node-1 kernel: [    C1] nvme nvme1: starting error recovery in 2 seconds`
+	kernelLeftOut   = `2026-11-25T07:24:38.600000+00:00 node-1 kernel: nvme nvme1: rescanning namespaces.`
+	kernelNotLinked = `2026-11-25T07:24:38.700000+00:00 node-1 kernel: block nvme1n1: no available path - failing I/O`
+	kernelRepeated  = `2026-11-25T07:24:38.800000+00:00 node-1 kernel: message repeated 3 times: [ block nvme1n1: no available path - failing I/O]`
+	otherProgram    = `2026-11-25T07:24:38.900000+00:00 node-1 k3s[900]: MountVolume started for volume "vol-1"`
+	notParsed       = "\x00\x00\x00"
+
+	messages        = "nodes/node-1.zip/node-1/logs/messages"
+	messagesRotated = "nodes/node-1.zip/node-1/logs/messages-20250608"
 )
 
 // testFiles is a bundle with two volumes and two longhorn-manager logs.
+// It has no system logs.
 func testFiles() map[string]string {
 	return map[string]string{
 		crDir + "volumes.yaml":  "items:\n" + itemYAML("vol-1", "", "node-1") + itemYAML("res-vol-1", "", "node-1"),
 		crDir + "engines.yaml":  "items:\n" + itemYAML("vol-1-e-0", "vol-1", "node-1"),
 		crDir + "replicas.yaml": "items:\n" + itemYAML("vol-1-r-aaa", "vol-1", "node-2"),
-		"yamls/namespaced/longhorn-system/v1/pods.yaml": "items:\n" +
-			"- metadata:\n    name: longhorn-manager-aaa\n  spec:\n    nodeName: node-1\n" +
-			"- metadata:\n    name: longhorn-manager-bbb\n  spec:\n    nodeName: node-2\n",
-		logA: strings.Join([]string{ownerLine, progressLine, otherVolLine, httpLine, engineLine}, "\n") + "\n",
-		logB: strings.Join([]string{replicaLine, unrelated}, "\n") + "\n",
+		podsFile: "items:\n" +
+			podYAML("longhorn-manager-aaa", "node-1") +
+			podYAML("longhorn-manager-bbb", "node-2"),
+		logA: lines(ownerLine, progressLine, otherVolLine, httpLine, engineLine),
+		logB: lines(replicaLine, unrelated),
 	}
 }
 
 func itemYAML(name, volumeName, nodeID string) string {
 	return "- metadata:\n    name: " + name + "\n  spec:\n    dataEngine: v2\n    nodeID: " + nodeID + "\n    volumeName: \"" + volumeName + "\"\n"
+}
+
+func podYAML(name, node string) string {
+	return "- metadata:\n    name: " + name + "\n  spec:\n    nodeName: " + node + "\n"
+}
+
+// lines returns the text of a log file with the given lines.
+func lines(all ...string) string {
+	return strings.Join(all, "\n") + "\n"
+}
+
+// nodeZip returns the content of the zip of a node. files maps a path
+// inside the node's directory to the text of the file.
+func nodeZip(node string, files map[string]string) string {
+	var content bytes.Buffer
+	zw := zip.NewWriter(&content)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		w, err := zw.Create(node + "/" + name)
+		if err != nil {
+			panic(err)
+		}
+		if _, err := w.Write([]byte(files[name])); err != nil {
+			panic(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		panic(err)
+	}
+	return content.String()
+}
+
+// row is the part of an event that says where it came from.
+type row struct {
+	object, node, file string
+	line               int
+	raw                string
+}
+
+func rows(events []event.Event) []row {
+	var all []row
+	for _, e := range events {
+		all = append(all, row{e.Object, e.Node, e.File, e.Line, e.Raw})
+	}
+	return all
 }
 
 func TestBuild(t *testing.T) {
@@ -62,31 +124,141 @@ func TestBuild(t *testing.T) {
 	if !slices.Equal(got.Objects, wantObjects) {
 		t.Errorf("Objects =\n%+v\nwant\n%+v", got.Objects, wantObjects)
 	}
-	if want := []string{logA, logB}; !slices.Equal(got.LogFiles, want) {
-		t.Errorf("LogFiles = %v, want %v", got.LogFiles, want)
+
+	if len(got.LogSources) != 2 {
+		t.Fatalf("LogSources has %d entries, want 2", len(got.LogSources))
+	}
+	managerLogs := got.LogSources[0]
+	wantFiles := []source.LogFile{{Path: logA, Node: "node-1"}, {Path: logB, Node: "node-2"}}
+	if managerLogs.Source != event.SourceManager || !slices.Equal(managerLogs.Files, wantFiles) {
+		t.Errorf("manager logs = %s with files %v, want manager with %v", managerLogs.Source, managerLogs.Files, wantFiles)
 	}
 	// The progress line and the HTTP line mention vol-1 but are not events.
-	if got.LinesLeftOut != 2 {
-		t.Errorf("LinesLeftOut = %d, want 2", got.LinesLeftOut)
+	if managerLogs.Events != 3 || managerLogs.LinesLeftOut != 2 || managerLogs.LinesNotLinked != nil {
+		t.Errorf("manager logs: %d events, %d lines left out, lines not linked %v; want 3, 2, and nil",
+			managerLogs.Events, managerLogs.LinesLeftOut, managerLogs.LinesNotLinked)
 	}
 
 	// The events come from two files and are in time order.
-	type row struct {
-		object, node, file string
-		line               int
-		raw                string
-	}
 	want := []row{
 		{"vol-1", "node-1", logA, 1, ownerLine},
 		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
 		{"vol-1-e-0", "node-1", logA, 5, engineLine},
 	}
-	var rows []row
-	for _, e := range got.Events {
-		rows = append(rows, row{e.Object, e.Node, e.File, e.Line, e.Raw})
+	if !slices.Equal(rows(got.Events), want) {
+		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
 	}
-	if !slices.Equal(rows, want) {
-		t.Errorf("Events =\n%+v\nwant\n%+v", rows, want)
+}
+
+// A bundle without system logs has no kernel events. The timeline names
+// every node, so that the reader does not take this for "nothing happened".
+func TestBuildWithoutSystemLogs(t *testing.T) {
+	got, err := Build(openBundle(t, testFiles()), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kernelLogs := got.LogSources[1]
+	if kernelLogs.Source != event.SourceKernel || kernelLogs.Files == nil || len(kernelLogs.Files) != 0 {
+		t.Errorf("kernel logs = %s with files %#v, want kernel with an empty list that is not nil", kernelLogs.Source, kernelLogs.Files)
+	}
+	if kernelLogs.Events != 0 || kernelLogs.LinesNotLinked == nil || *kernelLogs.LinesNotLinked != 0 {
+		t.Errorf("kernel logs: %d events, lines not linked %v; want 0 and a number that is 0", kernelLogs.Events, kernelLogs.LinesNotLinked)
+	}
+	want := []NodeWithoutLog{{Node: "node-1", Reason: "no system log"}, {Node: "node-2", Reason: "no system log"}}
+	if !slices.Equal(got.NodesWithoutKernelLog, want) {
+		t.Errorf("NodesWithoutKernelLog = %v, want %v", got.NodesWithoutKernelLog, want)
+	}
+}
+
+// The system log of node-1 is in two files. The device is connected in the
+// older file, and the newer file has a line that names only the device.
+func TestBuildKernelLogs(t *testing.T) {
+	files := testFiles()
+	files[podsFile] += podYAML("instance-manager-ccc", "node-3")
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		"logs/messages-20250608": lines(kernelConnect),
+		"logs/messages":          lines(kernelRecovery, kernelLeftOut, kernelNotLinked, kernelRepeated, otherProgram, notParsed),
+		"logs/dmesg.log":         lines("[  12.345678] nvme nvme1: starting error recovery in 2 seconds"),
+	})
+	files["nodes/node-2.zip"] = nodeZip("node-2", map[string]string{
+		"logs/messages-20250608.xz": "not text",
+	})
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The kernel events are between the manager events, in time order.
+	want := []row{
+		{"nvme1", "node-1", messagesRotated, 1, kernelConnect},
+		{"vol-1", "node-1", logA, 1, ownerLine},
+		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
+		{"nvme1", "node-1", messages, 1, kernelRecovery},
+		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+	}
+	if !slices.Equal(rows(got.Events), want) {
+		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
+	}
+	recovery := got.Events[3]
+	if recovery.Source != event.SourceKernel || recovery.Fields["to"] != "error recovery" ||
+		recovery.Fields["target"] != "vol-1" || !slices.Equal(recovery.InferredFields, []string{"target"}) {
+		t.Errorf("event = %+v, want a kernel event \"error recovery\" with the inferred target vol-1", recovery)
+	}
+
+	kernelLogs := got.LogSources[1]
+	wantFiles := []source.LogFile{
+		{Path: messagesRotated, Node: "node-1"},
+		{Path: messages, Node: "node-1"},
+		{Path: "nodes/node-2.zip/node-2/logs/messages-20250608.xz", Node: "node-2", Skip: "compressed"},
+	}
+	if !slices.Equal(kernelLogs.Files, wantFiles) {
+		t.Errorf("kernel files =\n%v\nwant\n%v", kernelLogs.Files, wantFiles)
+	}
+	// The line of the other program names vol-1, but the tool does not
+	// count it.
+	if kernelLogs.Events != 2 || kernelLogs.LinesLeftOut != 1 || *kernelLogs.LinesNotLinked != 1 ||
+		kernelLogs.LinesNotParsed != 1 || kernelLogs.LinesRepeated != 1 {
+		t.Errorf("kernel logs: %d events, %d left out, %d not linked, %d not parsed, %d repeated; want 2, 1, 1, 1, 1",
+			kernelLogs.Events, kernelLogs.LinesLeftOut, *kernelLogs.LinesNotLinked, kernelLogs.LinesNotParsed, kernelLogs.LinesRepeated)
+	}
+	if managerLogs := got.LogSources[0]; managerLogs.Events != 3 {
+		t.Errorf("manager logs: %d events, want 3", managerLogs.Events)
+	}
+
+	wantWithout := []NodeWithoutLog{
+		{Node: "node-2", Reason: "system log not read: compressed"},
+		{Node: "node-3", Reason: "no system log"},
+	}
+	if !slices.Equal(got.NodesWithoutKernelLog, wantWithout) {
+		t.Errorf("NodesWithoutKernelLog = %v, want %v", got.NodesWithoutKernelLog, wantWithout)
+	}
+}
+
+// The tool does not read the file between the two files of node-1. It does
+// not know what happened to nvme1 in that file, so it does not link the
+// line in the last file to vol-1.
+func TestBuildSkippedFileBetweenKernelLogs(t *testing.T) {
+	files := testFiles()
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		"logs/messages-20250601":    lines(kernelConnect),
+		"logs/messages-20250608.xz": "not text",
+		"logs/messages":             lines(kernelRecovery),
+	})
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernelLogs := got.LogSources[1]
+	if kernelLogs.Events != 1 || *kernelLogs.LinesNotLinked != 1 || kernelLogs.Skipped() != 1 {
+		t.Errorf("kernel logs: %d events, %d not linked, %d skipped; want 1, 1, 1",
+			kernelLogs.Events, *kernelLogs.LinesNotLinked, kernelLogs.Skipped())
+	}
+	wantWithout := []NodeWithoutLog{{Node: "node-2", Reason: "no system log"}}
+	if !slices.Equal(got.NodesWithoutKernelLog, wantWithout) {
+		t.Errorf("NodesWithoutKernelLog = %v, want %v", got.NodesWithoutKernelLog, wantWithout)
 	}
 }
 
@@ -106,8 +278,14 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LogFiles == nil || len(got.LogFiles) != 0 || got.Events == nil || len(got.Events) != 0 {
-		t.Errorf("LogFiles = %#v, Events = %#v, want two empty lists that are not nil", got.LogFiles, got.Events)
+	if len(got.LogSources) != 2 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutKernelLog == nil {
+		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutKernelLog = %#v; want two log sources and lists that are not nil",
+			got.LogSources, got.Events, got.NodesWithoutKernelLog)
+	}
+	for _, logs := range got.LogSources {
+		if logs.Files == nil || len(logs.Files) != 0 {
+			t.Errorf("%s files = %#v, want an empty list that is not nil", logs.Source, logs.Files)
+		}
 	}
 }
 

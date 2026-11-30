@@ -23,18 +23,39 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 // outOfOrderNote explains the * that Text puts after a time.
 const outOfOrderNote = "* The time is earlier than a previous event from the same log file."
 
+// logSourceNotes explains two columns of the log source table.
+const logSourceNotes = `LEFT OUT    manager: log lines that mention the volume but are not events
+            kernel: lines about a device of the volume that are not events
+NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+`
+
 // Text prints a summary, then one line for each event, in the order given:
 //
-//	Volume:     vol-1 (data engine v2)
-//	Objects:    engines: 1, engine frontends: 1, replicas: 3
-//	Log files:  3 (longhorn-manager)
-//	Events:     21
-//	Left out:   60 (log lines that mention the volume but are not events)
+//	Volume:   vol-1 (data engine v2)
+//	Objects:  engines: 1, engine frontends: 1, replicas: 3
+//	Events:   29
+//
+//	LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED
+//	manager     5      0        21      60        -
+//	kernel      3      1        8       0         0
+//
+//	LEFT OUT    manager: log lines that mention the volume but are not events
+//	            kernel: lines about a device of the volume that are not events
+//	NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+//
+//	No kernel log:  node-3 (no system log)
 //
 //	TIME                      NODE    SOURCE   KIND     OBJECT       CHANGE
 //	2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 //
-// A * after the time marks an event that has OutOfOrder set.
+// It applies these rules:
+//   - The log source table has the same first three columns as the table
+//     that ContentsText prints. FILES includes the files that the tool
+//     does not read, and SKIPPED is the number of those files.
+//   - A dash stands for a number that a log source does not have.
+//   - The "No kernel log" lines are left out if the tool read a kernel log
+//     of every node.
+//   - A * after the time marks an event that has OutOfOrder set.
 //
 // Text leaves out the file, line number, and raw log line. JSON has them.
 func Text(w io.Writer, t *timeline.Timeline) error {
@@ -53,17 +74,39 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	if outOfOrder > 0 {
 		events += fmt.Sprintf(" (%d out of order, marked with *)", outOfOrder)
 	}
-	if _, err := fmt.Fprintf(w, "Volume:     %s\n"+
-		"Objects:    %s\n"+
-		"Log files:  %d (longhorn-manager)\n"+
-		"Events:     %s\n"+
-		"Left out:   %d (log lines that mention the volume but are not events)\n\n",
-		volume, objectCounts(t.Objects), len(t.LogFiles), events, t.LinesLeftOut); err != nil {
+	if _, err := fmt.Fprintf(w, "Volume:   %s\nObjects:  %s\nEvents:   %s\n\n",
+		volume, objectCounts(t.Objects), events); err != nil {
 		return err
 	}
 
-	// The table buffers the rows to find the width of each column.
+	// Each table buffers its rows to find the width of each column.
 	// A write error shows up in Flush.
+	sources := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(sources, "LOG SOURCE\tFILES\tSKIPPED\tEVENTS\tLEFT OUT\tNOT LINKED")
+	for _, logs := range t.LogSources {
+		notLinked := "-"
+		if logs.LinesNotLinked != nil {
+			notLinked = strconv.Itoa(*logs.LinesNotLinked)
+		}
+		fmt.Fprintf(sources, "%s\t%d\t%d\t%d\t%d\t%s\n",
+			logs.Source, len(logs.Files), logs.Skipped(), logs.Events, logs.LinesLeftOut, notLinked)
+	}
+	if err := sources.Flush(); err != nil {
+		return err
+	}
+
+	notes := "\n" + logSourceNotes
+	for i, node := range t.NodesWithoutKernelLog {
+		label := "\nNo kernel log:"
+		if i > 0 {
+			label = "              "
+		}
+		notes += fmt.Sprintf("%s  %s (%s)\n", label, node.Node, node.Reason)
+	}
+	if _, err := io.WriteString(w, notes+"\n"); err != nil {
+		return err
+	}
+
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "TIME\tNODE\tSOURCE\tKIND\tOBJECT\tCHANGE")
 	for _, e := range t.Events {
@@ -145,8 +188,11 @@ func quoteIfNeeded(value string) string {
 //	  "volume": "vol-1",
 //	  "dataEngine": "v2",
 //	  "objects": [{"kind": "volume", "name": "vol-1", "node": "node-1"}, ...],
-//	  "logFiles": ["logs/longhorn-system/longhorn-manager-abcde/longhorn-manager.log", ...],
-//	  "linesLeftOut": 60,
+//	  "logSources": [
+//	    {"source": "manager", "files": [{"path": "...", "node": "node-1"}], "events": 21, "linesLeftOut": 60},
+//	    {"source": "kernel", "files": [...], "events": 8, "linesLeftOut": 0, "linesNotLinked": 0}
+//	  ],
+//	  "nodesWithoutKernelLog": [{"node": "node-3", "reason": "no system log"}],
 //	  "events": [
 //	    {"time": "2026-11-25T07:25:11.287315024Z", "node": "node-2", ...}
 //	  ]

@@ -2,9 +2,15 @@
 package timeline
 
 import (
+	"maps"
+	"slices"
+	"strings"
+
 	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+	"github.com/c3y1huang/longhorn-timeline/internal/source"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/kernel"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/manager"
 )
 
@@ -18,48 +24,130 @@ type Timeline struct {
 	// replicas, as they were when the bundle was collected.
 	Objects []resolve.Object `json:"objects"`
 
-	// LogFiles lists the log files that were read, by their path in the bundle.
-	LogFiles []string `json:"logFiles"`
+	// LogSources has one entry for each kind of log: first the
+	// longhorn-manager logs, then the kernel logs. An entry says which
+	// files the bundle has and what the tool found in them.
+	LogSources []LogSource `json:"logSources"`
 
-	// LinesLeftOut is the number of log lines that mention the volume or one
-	// of its objects but are not events. A high number means that the logs
-	// say more about the volume than the timeline shows.
-	LinesLeftOut int `json:"linesLeftOut"`
+	// NodesWithoutKernelLog lists the nodes whose kernel log the tool did
+	// not read. The timeline has no kernel events from these nodes,
+	// whatever happened on them.
+	NodesWithoutKernelLog []NodeWithoutLog `json:"nodesWithoutKernelLog"`
 
 	Events []event.Event `json:"events"`
 }
+
+// LogSource is one kind of log: its files in the bundle, and what the tool
+// found in the files that it read.
+type LogSource struct {
+	source.Logs
+
+	// Events is the number of events in the timeline that come from this
+	// kind of log.
+	Events int `json:"events"`
+
+	// LinesLeftOut is the number of log lines that are about the volume
+	// but are not events. A high number means that the logs say more about
+	// the volume than the timeline shows.
+	//
+	// "About the volume" depends on the kind of log:
+	//   - manager: the line has the name of the volume or of one of its
+	//     objects.
+	//   - kernel: the line is about an NVMe device of the volume. The tool
+	//     does not count the lines of other programs in the system log,
+	//     even if they name the volume.
+	LinesLeftOut int `json:"linesLeftOut"`
+
+	// LinesNotLinked is the number of kernel lines that report a problem
+	// with a device, where the tool does not know which volume the device
+	// belongs to. Such a line may or may not be about the volume.
+	//
+	// It is nil for the longhorn-manager logs, which have no such lines.
+	LinesNotLinked *int `json:"linesNotLinked,omitempty"`
+
+	// LinesNotParsed is the number of lines in the system logs that the
+	// tool cannot read. See kernel.LineNotParsed.
+	LinesNotParsed int `json:"linesNotParsed,omitempty"`
+
+	// LinesRepeated is the number of kernel lines that replace several
+	// lines that were all the same. The tool does not read the message
+	// in them. See kernel.LineRepeated.
+	LinesRepeated int `json:"linesRepeated,omitempty"`
+}
+
+// NodeWithoutLog is a node whose kernel log the tool did not read.
+type NodeWithoutLog struct {
+	Node string `json:"node"`
+
+	// Reason is one of these:
+	//   - "no system log": the bundle has no system log file of the node.
+	//   - "system log not read: " and the reasons why the tool skips the
+	//     files, for example "system log not read: compressed".
+	Reason string `json:"reason"`
+}
+
+const (
+	noSystemLog      = "no system log"
+	systemLogNotRead = "system log not read: "
+)
 
 // Build reads the bundle and returns the timeline of one volume.
 //
 // It does these steps:
 //  1. Find the volume and its objects.
 //  2. Read every line of every longhorn-manager log.
-//  3. Turn each line that reports a change to the volume into an event.
-//  4. Put the events in order.
+//  3. Read every line of the system log of every node.
+//  4. Turn each line that reports a change to the volume into an event.
+//  5. Put the events in order.
 //
 // Build returns an error if the volume is not in the bundle.
 //
-// LogFiles and Events in the result are never nil, so that they print as an
-// empty list in JSON.
+// The lists in the result are never nil, so that they print as an empty
+// list in JSON.
 func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	v, err := resolve.Resolve(b, volumeName)
 	if err != nil {
 		return nil, err
 	}
-	files, err := manager.LogFiles(b)
+	managerLogs, managerEvents, err := readManagerLogs(b, v)
+	if err != nil {
+		return nil, err
+	}
+	kernelLogs, kernelEvents, err := readKernelLogs(b, v)
+	if err != nil {
+		return nil, err
+	}
+	withoutKernelLog, err := nodesWithoutKernelLog(b, kernelLogs.Files)
 	if err != nil {
 		return nil, err
 	}
 
-	t := &Timeline{
-		Volume:     v.Name,
-		DataEngine: v.DataEngine,
-		Objects:    v.Objects,
-		LogFiles:   []string{},
-		Events:     []event.Event{},
+	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents))
+	events = append(append(events, managerEvents...), kernelEvents...)
+	event.Sort(events)
+
+	return &Timeline{
+		Volume:                v.Name,
+		DataEngine:            v.DataEngine,
+		Objects:               v.Objects,
+		LogSources:            []LogSource{managerLogs, kernelLogs},
+		NodesWithoutKernelLog: withoutKernelLog,
+		Events:                events,
+	}, nil
+}
+
+// readManagerLogs reads the longhorn-manager logs and returns the events of
+// the volume, in the order of the files and lines.
+func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, error) {
+	logs := LogSource{Logs: source.Logs{Source: event.SourceManager, Files: []source.LogFile{}}}
+	files, err := manager.LogFiles(b)
+	if err != nil {
+		return logs, nil, err
 	}
+
+	var events []event.Event
 	for _, file := range files {
-		t.LogFiles = append(t.LogFiles, file.Path)
+		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			entry, parsed := manager.ParseLine(line.Text)
@@ -67,7 +155,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 				if e, ok := manager.Match(entry, v); ok {
 					// Match does not know where the line came from.
 					e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
-					t.Events = append(t.Events, e)
+					events = append(events, e)
 					return nil
 				}
 			} else {
@@ -79,15 +167,124 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 			}
 
 			if manager.Mentions(entry, v) {
-				t.LinesLeftOut++
+				logs.LinesLeftOut++
 			}
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			return logs, nil, err
+		}
+	}
+	logs.Events = len(events)
+	return logs, events, nil
+}
+
+// readKernelLogs reads the system log of each node and returns the events
+// of the volume, in the order of the files and lines.
+func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, error) {
+	notLinked := 0
+	logs := LogSource{
+		Logs:           source.Logs{Source: event.SourceKernel, Files: []source.LogFile{}},
+		LinesNotLinked: &notLinked,
+	}
+	files, err := kernel.LogFiles(b)
+	if err != nil {
+		return logs, nil, err
+	}
+
+	var events []event.Event
+	var tracker *kernel.Tracker
+	node := ""
+	for _, file := range files {
+		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node, Skip: string(file.Skip)})
+
+		// The tracker follows the devices of one node. Start a new one in
+		// two cases:
+		//   - The file is the first one of a node.
+		//   - The tool skips the file. It then does not know what happened
+		//     to the devices in that file, so what the tracker knows from
+		//     the files before it can be out of date.
+		if file.Node != node || file.Skip != "" {
+			node, tracker = file.Node, kernel.NewTracker(v)
+		}
+		if file.Skip != "" {
+			continue
+		}
+
+		err := b.ReadLines(file.Path, func(line bundle.Line) error {
+			kernelLine, kind := kernel.ParseLine(line.Text)
+			switch kind {
+			case kernel.LineNotParsed:
+				logs.LinesNotParsed++
+			case kernel.LineRepeated:
+				logs.LinesRepeated++
+			case kernel.LineKernel:
+				e, result := tracker.Match(kernelLine)
+				switch result {
+				case kernel.ResultEvent:
+					// Match does not know where the line came from.
+					e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
+					events = append(events, e)
+				case kernel.ResultLeftOut:
+					logs.LinesLeftOut++
+				case kernel.ResultNotLinked:
+					notLinked++
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return logs, nil, err
+		}
+	}
+	logs.Events = len(events)
+	return logs, events, nil
+}
+
+// nodesWithoutKernelLog returns the nodes whose kernel log the tool did not
+// read, in the order of their names. kernelFiles are the system log files
+// in the bundle.
+//
+// The nodes of the cluster are the nodes that the pods in pods.yaml ran on.
+func nodesWithoutKernelLog(b *bundle.Bundle, kernelFiles []source.LogFile) ([]NodeWithoutLog, error) {
+	podNodes, err := resolve.PodNodes(b)
+	if err != nil {
+		return nil, err
+	}
+
+	// skips has the reasons why the tool skips the files of a node. A node
+	// with a file that the tool reads is in hasLog.
+	hasLog := map[string]bool{}
+	skips := map[string][]string{}
+	for _, file := range kernelFiles {
+		if file.Skip == "" {
+			hasLog[file.Node] = true
+		} else if !slices.Contains(skips[file.Node], file.Skip) {
+			skips[file.Node] = append(skips[file.Node], file.Skip)
 		}
 	}
 
-	event.Sort(t.Events)
-	return t, nil
+	nodes := map[string]bool{}
+	for _, node := range podNodes {
+		if node != "" {
+			nodes[node] = true
+		}
+	}
+	for node := range skips {
+		nodes[node] = true
+	}
+
+	without := []NodeWithoutLog{}
+	for _, node := range slices.Sorted(maps.Keys(nodes)) {
+		switch {
+		case hasLog[node]:
+			// The tool read a system log of this node.
+		case len(skips[node]) > 0:
+			slices.Sort(skips[node])
+			without = append(without, NodeWithoutLog{Node: node, Reason: systemLogNotRead + strings.Join(skips[node], ", ")})
+		default:
+			without = append(without, NodeWithoutLog{Node: node, Reason: noSystemLog})
+		}
+	}
+	return without, nil
 }

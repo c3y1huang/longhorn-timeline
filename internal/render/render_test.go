@@ -9,11 +9,13 @@ import (
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+	"github.com/c3y1huang/longhorn-timeline/internal/source"
 	"github.com/c3y1huang/longhorn-timeline/internal/timeline"
 )
 
 // testTimeline is the timeline of vol-1 with the given events.
 func testTimeline(events []event.Event) *timeline.Timeline {
+	notLinked := 5
 	return &timeline.Timeline{
 		Volume:     "vol-1",
 		DataEngine: "v2",
@@ -22,11 +24,41 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 			{Kind: event.KindEngine, Name: "vol-1-e-0", Node: "node-1"},
 			{Kind: event.KindReplica, Name: "vol-1-r-aaa", Node: "node-2"},
 		},
-		LogFiles:     []string{"logs/manager-1.log", "logs/manager-2.log"},
-		LinesLeftOut: 7,
-		Events:       events,
+		LogSources: []timeline.LogSource{
+			{
+				Logs: source.Logs{Source: event.SourceManager, Files: []source.LogFile{
+					{Path: "logs/manager-1.log", Node: "node-1"},
+					{Path: "logs/manager-2.log", Node: "node-2"},
+				}},
+				Events:       3,
+				LinesLeftOut: 7,
+			},
+			{
+				Logs: source.Logs{Source: event.SourceKernel, Files: []source.LogFile{
+					{Path: "nodes/node-1.zip/node-1/logs/messages-20250608.xz", Node: "node-1", Skip: "compressed"},
+					{Path: "nodes/node-1.zip/node-1/logs/messages", Node: "node-1"},
+				}},
+				Events:         0,
+				LinesLeftOut:   2,
+				LinesNotLinked: &notLinked,
+			},
+		},
+		NodesWithoutKernelLog: []timeline.NodeWithoutLog{},
+		Events:                events,
 	}
 }
+
+// summary is the part of the text between the first lines and the events,
+// for the timeline that testTimeline returns.
+const summary = `
+LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED
+manager     2      0        3       7         -
+kernel      2      1        0       2         5
+
+LEFT OUT    manager: log lines that mention the volume but are not events
+            kernel: lines about a device of the volume that are not events
+NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+`
 
 func at(clock string) time.Time {
 	t, err := time.Parse(time.RFC3339Nano, "2026-11-25T"+clock+"Z")
@@ -68,12 +100,10 @@ func testEvents() []event.Event {
 }
 
 func TestText(t *testing.T) {
-	const want = `Volume:     vol-1 (data engine v2)
-Objects:    engines: 1, engine frontends: 0, replicas: 1
-Log files:  2 (longhorn-manager)
-Events:     4 (1 out of order, marked with *)
-Left out:   7 (log lines that mention the volume but are not events)
-
+	const want = `Volume:   vol-1 (data engine v2)
+Objects:  engines: 1, engine frontends: 0, replicas: 1
+Events:   4 (1 out of order, marked with *)
+` + summary + `
 TIME                       NODE    SOURCE   KIND     OBJECT       CHANGE
 2026-11-25T07:25:11.287Z   node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 2026-11-25T07:25:13.296Z   node-1  manager  volume   vol-1        state: attached, node=node-1
@@ -92,12 +122,10 @@ TIME                       NODE    SOURCE   KIND     OBJECT       CHANGE
 }
 
 func TestTextWithoutOutOfOrderEvents(t *testing.T) {
-	const want = `Volume:     vol-1 (data engine v2)
-Objects:    engines: 1, engine frontends: 0, replicas: 1
-Log files:  2 (longhorn-manager)
-Events:     1
-Left out:   7 (log lines that mention the volume but are not events)
-
+	const want = `Volume:   vol-1 (data engine v2)
+Objects:  engines: 1, engine frontends: 0, replicas: 1
+Events:   1
+` + summary + `
 TIME                      NODE    SOURCE   KIND     OBJECT       CHANGE
 2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 `
@@ -112,12 +140,10 @@ TIME                      NODE    SOURCE   KIND     OBJECT       CHANGE
 
 // An old bundle may not say which data engine a volume uses.
 func TestTextWithoutEventsAndDataEngine(t *testing.T) {
-	const want = `Volume:     vol-1
-Objects:    engines: 1, engine frontends: 0, replicas: 1
-Log files:  2 (longhorn-manager)
-Events:     0
-Left out:   7 (log lines that mention the volume but are not events)
-
+	const want = `Volume:   vol-1
+Objects:  engines: 1, engine frontends: 0, replicas: 1
+Events:   0
+` + summary + `
 TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 `
 	tl := testTimeline(nil)
@@ -128,6 +154,30 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	}
 	if got := out.String(); got != want {
 		t.Errorf("Text() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The nodes whose kernel log the tool did not read are named between the
+// notes and the events.
+func TestTextNodesWithoutKernelLog(t *testing.T) {
+	const want = `NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+
+No kernel log:  node-2 (system log not read: compressed, time format not supported)
+                node-3 (no system log)
+
+TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
+`
+	tl := testTimeline(nil)
+	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{
+		{Node: "node-2", Reason: "system log not read: compressed, time format not supported"},
+		{Node: "node-3", Reason: "no system log"},
+	}
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("Text() =\n%s\nwant it to end with\n%s", got, want)
 	}
 }
 
@@ -187,11 +237,41 @@ func TestJSON(t *testing.T) {
       "node": "node-2"
     }
   ],
-  "logFiles": [
-    "logs/manager-1.log",
-    "logs/manager-2.log"
+  "logSources": [
+    {
+      "source": "manager",
+      "files": [
+        {
+          "path": "logs/manager-1.log",
+          "node": "node-1"
+        },
+        {
+          "path": "logs/manager-2.log",
+          "node": "node-2"
+        }
+      ],
+      "events": 3,
+      "linesLeftOut": 7
+    },
+    {
+      "source": "kernel",
+      "files": [
+        {
+          "path": "nodes/node-1.zip/node-1/logs/messages-20250608.xz",
+          "node": "node-1",
+          "skip": "compressed"
+        },
+        {
+          "path": "nodes/node-1.zip/node-1/logs/messages",
+          "node": "node-1"
+        }
+      ],
+      "events": 0,
+      "linesLeftOut": 2,
+      "linesNotLinked": 5
+    }
   ],
-  "linesLeftOut": 7,
+  "nodesWithoutKernelLog": [],
   "events": [
     {
       "time": "2026-11-25T07:25:12.5Z",
@@ -247,6 +327,39 @@ func TestJSONWithoutEvents(t *testing.T) {
 	}
 	if got := out.String(); !strings.HasSuffix(got, "  \"events\": []\n}\n") {
 		t.Errorf("JSON() =\n%s\nwant it to end with an empty list of events", got)
+	}
+}
+
+// The counts of lines that the tool cannot read are rare. JSON has them
+// only when they are not zero. A node without a kernel log has its reason.
+func TestJSONRareCountsAndNodes(t *testing.T) {
+	tl := testTimeline([]event.Event{})
+	tl.LogSources[1].LinesNotParsed = 1
+	tl.LogSources[1].LinesRepeated = 4
+	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{{Node: "node-3", Reason: "no system log"}}
+
+	const want = `      "events": 0,
+      "linesLeftOut": 2,
+      "linesNotLinked": 5,
+      "linesNotParsed": 1,
+      "linesRepeated": 4
+    }
+  ],
+  "nodesWithoutKernelLog": [
+    {
+      "node": "node-3",
+      "reason": "no system log"
+    }
+  ],
+  "events": []
+}
+`
+	var out bytes.Buffer
+	if err := JSON(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("JSON() =\n%s\nwant it to end with\n%s", got, want)
 	}
 }
 
