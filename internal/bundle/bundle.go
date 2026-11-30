@@ -152,7 +152,7 @@ func (b *Bundle) nestedZip(path string) (*zip.Reader, error) {
 	// be opened where it is. Unpack it into memory first, then open it there.
 	data, err := fs.ReadFile(b.root, path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read nested zip %q: %w", path, err)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {

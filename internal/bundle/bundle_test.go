@@ -127,6 +127,51 @@ func TestOpenMissingPath(t *testing.T) {
 	}
 }
 
+// A nested zip can fail in two ways. In both, the error must name the zip.
+func TestFilesNamesBadNestedZip(t *testing.T) {
+	tests := []struct {
+		name    string
+		makeZip func(t *testing.T, path string)
+		want    string
+	}{
+		{
+			name: "cannot be read",
+			// A link to a file that does not exist is listed, but cannot be read.
+			makeZip: func(t *testing.T, path string) {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), path); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: `read nested zip "nodes/node-1.zip"`,
+		},
+		{
+			name:    "is not a zip",
+			makeZip: func(t *testing.T, path string) { writeFile(t, path, []byte("not a zip")) },
+			want:    `open nested zip "nodes/node-1.zip"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "supportbundle_test", managerLog), []byte("one\n"))
+			tt.makeZip(t, filepath.Join(dir, "supportbundle_test", "nodes", "node-1.zip"))
+
+			b, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+
+			if _, err := b.Files(); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Files() error = %v, want it to contain %s", err, tt.want)
+			}
+		})
+	}
+}
+
 func openDirBundle(t *testing.T) *Bundle {
 	t.Helper()
 	dir := t.TempDir()
