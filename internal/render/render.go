@@ -152,10 +152,15 @@ func quoteIfNeeded(value string) string {
 //	  ]
 //	}
 func JSON(w io.Writer, t *timeline.Timeline) error {
+	return writeJSON(w, t)
+}
+
+// writeJSON prints a value as indented JSON.
+func writeJSON(w io.Writer, value any) error {
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	// Keep characters such as & and < as written, so that a raw log line
 	// reads the same as in the log file.
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(t)
+	return encoder.Encode(value)
 }

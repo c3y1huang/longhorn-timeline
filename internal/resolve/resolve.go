@@ -148,6 +148,10 @@ type item struct {
 		NodeID     string `yaml:"nodeID"`
 		DataEngine string `yaml:"dataEngine"`
 	} `yaml:"spec"`
+	Status struct {
+		State      string `yaml:"state"`
+		Robustness string `yaml:"robustness"`
+	} `yaml:"status"`
 }
 
 // readItems returns the objects in one YAML file.
