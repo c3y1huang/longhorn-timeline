@@ -1,0 +1,104 @@
+// Package event defines a timeline row and how rows are ordered.
+package event
+
+import (
+	"cmp"
+	"slices"
+	"time"
+)
+
+// Source is the log an event came from.
+type Source string
+
+const (
+	SourceManager Source = "manager"
+	SourceKernel  Source = "kernel"
+	SourceIM      Source = "im"
+	SourceSPDK    Source = "spdk"
+)
+
+// Kind is the kind of object an event is about.
+type Kind string
+
+const (
+	KindVolume         Kind = "volume"
+	KindEngine         Kind = "engine"
+	KindReplica        Kind = "replica"
+	KindEngineFrontend Kind = "enginefrontend"
+	KindNVMe           Kind = "nvme"
+)
+
+// Type is what changed.
+type Type string
+
+const (
+	TypeState      Type = "state"
+	TypeRobustness Type = "robustness"
+	TypeOwner      Type = "owner"
+	TypePort       Type = "port"
+)
+
+// Event is one state change, together with the log line it came from.
+type Event struct {
+	Time   time.Time         `json:"time"`             // when it happened, in UTC, taken from the log line
+	Node   string            `json:"node"`             // node that wrote the log line
+	Source Source            `json:"source"`           // log the line came from
+	Kind   Kind              `json:"kind"`             // kind of object
+	Object string            `json:"object"`           // object name, for example vol-1
+	Type   Type              `json:"type"`             // what changed
+	Fields map[string]string `json:"fields,omitempty"` // the new values, for example port=20001
+
+	// InferredFields lists the Fields that are not in the log line.
+	// The tool worked them out, for example from an earlier line, so they
+	// can be wrong or out of date.
+	// For example: ["port"].
+	InferredFields []string `json:"inferredFields,omitempty"`
+
+	File string `json:"file"` // path of the log file in the bundle
+	Line int    `json:"line"` // line number in File
+	Raw  string `json:"raw"`  // the log line as written
+
+	// OutOfOrder is true when a previous event from the same file has a later Time.
+	// Sort sets it.
+	OutOfOrder bool `json:"outOfOrder,omitempty"`
+}
+
+// Sort arranges events in timeline order.
+//
+// It applies these rules:
+//   - Events are ordered by time, earliest first.
+//   - Events from the same file keep the order they have in that file.
+//     If an event has an earlier time than an earlier event in the same
+//     file, Sort keeps it in place and sets OutOfOrder.
+//   - Events with the same time are ordered by file path, then by line number.
+//
+// The result is the same on every run.
+func Sort(events []Event) {
+	slices.SortFunc(events, func(a, b Event) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+	})
+
+	// An event is sorted by its own time, or by the sort time of the previous
+	// event from the same file if that is later.
+	type row struct {
+		sortTime time.Time
+		event    Event
+	}
+	rows := make([]row, len(events))
+	for i, e := range events {
+		sortTime := e.Time
+		e.OutOfOrder = i > 0 && events[i-1].File == e.File && rows[i-1].sortTime.After(e.Time)
+		if e.OutOfOrder {
+			sortTime = rows[i-1].sortTime
+		}
+		rows[i] = row{sortTime, e}
+	}
+
+	// The sort is stable, so events with the same sort time stay in file and line order.
+	slices.SortStableFunc(rows, func(a, b row) int {
+		return a.sortTime.Compare(b.sortTime)
+	})
+	for i, r := range rows {
+		events[i] = r.event
+	}
+}
