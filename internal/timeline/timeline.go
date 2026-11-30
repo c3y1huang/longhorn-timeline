@@ -53,9 +53,9 @@ type LogSource struct {
 	// "About the volume" depends on the kind of log:
 	//   - manager: the line has the name of the volume or of one of its
 	//     objects.
-	//   - kernel: the line is about an NVMe device of the volume. The tool
-	//     does not count the lines of other programs in the system log,
-	//     even if they name the volume.
+	//   - kernel: the line is about an NVMe device of the volume. The
+	//     lines of other programs in the system log are not part of this
+	//     number. See LinesFromOtherPrograms.
 	LinesLeftOut int `json:"linesLeftOut"`
 
 	// LinesNotLinked is the number of kernel lines that report a problem
@@ -64,6 +64,18 @@ type LogSource struct {
 	//
 	// It is nil for the longhorn-manager logs, which have no such lines.
 	LinesNotLinked *int `json:"linesNotLinked,omitempty"`
+
+	// LinesFromOtherPrograms is the number of lines in the system logs
+	// that mention the volume and that a program other than the kernel
+	// wrote. The tool reads only the kernel lines of a system log, so it
+	// does not know what these lines say.
+	//
+	// A high number does not mean that the timeline misses much. Often
+	// most of these lines are from etcd and the kubelet, which mention the
+	// volume in messages about their own work.
+	//
+	// It is nil for the longhorn-manager logs, which have no such lines.
+	LinesFromOtherPrograms *int `json:"linesFromOtherPrograms,omitempty"`
 
 	// LinesNotParsed is the number of lines in the system logs that the
 	// tool cannot read. See kernel.LineNotParsed.
@@ -182,10 +194,11 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 // readKernelLogs reads the system log of each node and returns the events
 // of the volume, in the order of the files and lines.
 func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, error) {
-	notLinked := 0
+	notLinked, fromOtherPrograms := 0, 0
 	logs := LogSource{
-		Logs:           source.Logs{Source: event.SourceKernel, Files: []source.LogFile{}},
-		LinesNotLinked: &notLinked,
+		Logs:                   source.Logs{Source: event.SourceKernel, Files: []source.LogFile{}},
+		LinesNotLinked:         &notLinked,
+		LinesFromOtherPrograms: &fromOtherPrograms,
 	}
 	files, err := kernel.LogFiles(b)
 	if err != nil {
@@ -218,6 +231,10 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Eve
 				logs.LinesNotParsed++
 			case kernel.LineRepeated:
 				logs.LinesRepeated++
+			case kernel.LineOtherProgram:
+				if v.MentionedIn(line.Text) {
+					fromOtherPrograms++
+				}
 			case kernel.LineKernel:
 				e, result := tracker.Match(kernelLine)
 				switch result {

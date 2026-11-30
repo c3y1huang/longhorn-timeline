@@ -23,10 +23,12 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 // outOfOrderNote explains the * that Text puts after a time.
 const outOfOrderNote = "* The time is earlier than a previous event from the same log file."
 
-// logSourceNotes explains two columns of the log source table.
-const logSourceNotes = `LEFT OUT    manager: log lines that mention the volume but are not events
-            kernel: lines about a device of the volume that are not events
-NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+// logSourceNotes explains three columns of the log source table.
+const logSourceNotes = `LEFT OUT        manager: log lines that mention the volume but are not events
+                kernel: lines about a device of the volume that are not events
+NOT LINKED      kernel lines about a device problem; the tool does not know the volume
+OTHER PROGRAMS  system log lines from other programs that mention the volume; the
+                tool reads only kernel lines. Often etcd and kubelet messages.
 `
 
 // Text prints a summary, then one line for each event, in the order given:
@@ -35,13 +37,15 @@ NOT LINKED  kernel lines about a device problem; the tool does not know the volu
 //	Objects:  engines: 1, engine frontends: 1, replicas: 3
 //	Events:   29
 //
-//	LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED
-//	manager     5      0        21      60        -
-//	kernel      3      1        8       0         0
+//	LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS
+//	manager     5      0        21      60        -           -
+//	kernel      3      1        8       0         0           6
 //
-//	LEFT OUT    manager: log lines that mention the volume but are not events
-//	            kernel: lines about a device of the volume that are not events
-//	NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+//	LEFT OUT        manager: log lines that mention the volume but are not events
+//	                kernel: lines about a device of the volume that are not events
+//	NOT LINKED      kernel lines about a device problem; the tool does not know the volume
+//	OTHER PROGRAMS  system log lines from other programs that mention the volume; the
+//	                tool reads only kernel lines. Often etcd and kubelet messages.
 //
 //	No kernel log:  node-3 (no system log)
 //
@@ -82,14 +86,11 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	// Each table buffers its rows to find the width of each column.
 	// A write error shows up in Flush.
 	sources := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(sources, "LOG SOURCE\tFILES\tSKIPPED\tEVENTS\tLEFT OUT\tNOT LINKED")
+	fmt.Fprintln(sources, "LOG SOURCE\tFILES\tSKIPPED\tEVENTS\tLEFT OUT\tNOT LINKED\tOTHER PROGRAMS")
 	for _, logs := range t.LogSources {
-		notLinked := "-"
-		if logs.LinesNotLinked != nil {
-			notLinked = strconv.Itoa(*logs.LinesNotLinked)
-		}
-		fmt.Fprintf(sources, "%s\t%d\t%d\t%d\t%d\t%s\n",
-			logs.Source, len(logs.Files), logs.Skipped(), logs.Events, logs.LinesLeftOut, notLinked)
+		fmt.Fprintf(sources, "%s\t%d\t%d\t%d\t%d\t%s\t%s\n",
+			logs.Source, len(logs.Files), logs.Skipped(), logs.Events, logs.LinesLeftOut,
+			numberOrDash(logs.LinesNotLinked), numberOrDash(logs.LinesFromOtherPrograms))
 	}
 	if err := sources.Flush(); err != nil {
 		return err
@@ -125,6 +126,15 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		return err
 	}
 	return nil
+}
+
+// numberOrDash returns the number as text, or a dash if the log source does
+// not have this number.
+func numberOrDash(number *int) string {
+	if number == nil {
+		return "-"
+	}
+	return strconv.Itoa(*number)
 }
 
 // objectCounts says how many engines, engine frontends, and replicas the
@@ -190,7 +200,7 @@ func quoteIfNeeded(value string) string {
 //	  "objects": [{"kind": "volume", "name": "vol-1", "node": "node-1"}, ...],
 //	  "logSources": [
 //	    {"source": "manager", "files": [{"path": "...", "node": "node-1"}], "events": 21, "linesLeftOut": 60},
-//	    {"source": "kernel", "files": [...], "events": 8, "linesLeftOut": 0, "linesNotLinked": 0}
+//	    {"source": "kernel", "files": [...], "events": 8, "linesLeftOut": 0, "linesNotLinked": 0, "linesFromOtherPrograms": 6}
 //	  ],
 //	  "nodesWithoutKernelLog": [{"node": "node-3", "reason": "no system log"}],
 //	  "events": [

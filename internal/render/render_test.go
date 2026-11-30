@@ -15,7 +15,7 @@ import (
 
 // testTimeline is the timeline of vol-1 with the given events.
 func testTimeline(events []event.Event) *timeline.Timeline {
-	notLinked := 5
+	notLinked, fromOtherPrograms := 5, 6
 	return &timeline.Timeline{
 		Volume:     "vol-1",
 		DataEngine: "v2",
@@ -38,9 +38,10 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 					{Path: "nodes/node-1.zip/node-1/logs/messages-20250608.xz", Node: "node-1", Skip: "compressed"},
 					{Path: "nodes/node-1.zip/node-1/logs/messages", Node: "node-1"},
 				}},
-				Events:         0,
-				LinesLeftOut:   2,
-				LinesNotLinked: &notLinked,
+				Events:                 0,
+				LinesLeftOut:           2,
+				LinesNotLinked:         &notLinked,
+				LinesFromOtherPrograms: &fromOtherPrograms,
 			},
 		},
 		NodesWithoutKernelLog: []timeline.NodeWithoutLog{},
@@ -51,13 +52,15 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 // summary is the part of the text between the first lines and the events,
 // for the timeline that testTimeline returns.
 const summary = `
-LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED
-manager     2      0        3       7         -
-kernel      2      1        0       2         5
+LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS
+manager     2      0        3       7         -           -
+kernel      2      1        0       2         5           6
 
-LEFT OUT    manager: log lines that mention the volume but are not events
-            kernel: lines about a device of the volume that are not events
-NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+LEFT OUT        manager: log lines that mention the volume but are not events
+                kernel: lines about a device of the volume that are not events
+NOT LINKED      kernel lines about a device problem; the tool does not know the volume
+OTHER PROGRAMS  system log lines from other programs that mention the volume; the
+                tool reads only kernel lines. Often etcd and kubelet messages.
 `
 
 func at(clock string) time.Time {
@@ -160,7 +163,7 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 // The nodes whose kernel log the tool did not read are named between the
 // notes and the events.
 func TestTextNodesWithoutKernelLog(t *testing.T) {
-	const want = `NOT LINKED  kernel lines about a device problem; the tool does not know the volume
+	const want = `                tool reads only kernel lines. Often etcd and kubelet messages.
 
 No kernel log:  node-2 (system log not read: compressed, time format not supported)
                 node-3 (no system log)
@@ -268,7 +271,8 @@ func TestJSON(t *testing.T) {
       ],
       "events": 0,
       "linesLeftOut": 2,
-      "linesNotLinked": 5
+      "linesNotLinked": 5,
+      "linesFromOtherPrograms": 6
     }
   ],
   "nodesWithoutKernelLog": [],
@@ -341,6 +345,7 @@ func TestJSONRareCountsAndNodes(t *testing.T) {
 	const want = `      "events": 0,
       "linesLeftOut": 2,
       "linesNotLinked": 5,
+      "linesFromOtherPrograms": 6,
       "linesNotParsed": 1,
       "linesRepeated": 4
     }

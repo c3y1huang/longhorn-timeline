@@ -130,6 +130,16 @@ var objectName = regexp.MustCompile(`[a-z0-9]([a-z0-9.-]*[a-z0-9])?`)
 // The name must be a whole word. The volume vol-1 is not mentioned in a
 // text about res-vol-1 or about vol-10.
 func (v *Volume) MentionedIn(text string) bool {
+	// Most texts do not have the volume name in them at all. Find that out
+	// first, because it costs much less than to split the text into words.
+	//
+	// This relies on the name of every object of a volume starting with
+	// the volume name. That is how Longhorn names engines, engine
+	// frontends, and replicas, and it holds for every object in the
+	// bundles seen so far.
+	if !strings.Contains(text, v.Name) {
+		return false
+	}
 	for _, word := range objectName.FindAllString(text, -1) {
 		if _, ok := v.Find(word); ok {
 			return true

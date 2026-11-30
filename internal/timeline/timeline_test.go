@@ -38,6 +38,7 @@ const (
 	kernelNotLinked = `2026-11-25T07:24:38.700000+00:00 node-1 kernel: block nvme1n1: no available path - failing I/O`
 	kernelRepeated  = `2026-11-25T07:24:38.800000+00:00 node-1 kernel: message repeated 3 times: [ block nvme1n1: no available path - failing I/O]`
 	otherProgram    = `2026-11-25T07:24:38.900000+00:00 node-1 k3s[900]: MountVolume started for volume "vol-1"`
+	otherVolume     = `2026-11-25T07:24:38.950000+00:00 node-1 k3s[900]: MountVolume started for volume "res-vol-1"`
 	notParsed       = "\x00\x00\x00"
 
 	messages        = "nodes/node-1.zip/node-1/logs/messages"
@@ -134,9 +135,9 @@ func TestBuild(t *testing.T) {
 		t.Errorf("manager logs = %s with files %v, want manager with %v", managerLogs.Source, managerLogs.Files, wantFiles)
 	}
 	// The progress line and the HTTP line mention vol-1 but are not events.
-	if managerLogs.Events != 3 || managerLogs.LinesLeftOut != 2 || managerLogs.LinesNotLinked != nil {
-		t.Errorf("manager logs: %d events, %d lines left out, lines not linked %v; want 3, 2, and nil",
-			managerLogs.Events, managerLogs.LinesLeftOut, managerLogs.LinesNotLinked)
+	if managerLogs.Events != 3 || managerLogs.LinesLeftOut != 2 || managerLogs.LinesNotLinked != nil || managerLogs.LinesFromOtherPrograms != nil {
+		t.Errorf("manager logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 3, 2, nil, and nil",
+			managerLogs.Events, managerLogs.LinesLeftOut, managerLogs.LinesNotLinked, managerLogs.LinesFromOtherPrograms)
 	}
 
 	// The events come from two files and are in time order.
@@ -162,8 +163,10 @@ func TestBuildWithoutSystemLogs(t *testing.T) {
 	if kernelLogs.Source != event.SourceKernel || kernelLogs.Files == nil || len(kernelLogs.Files) != 0 {
 		t.Errorf("kernel logs = %s with files %#v, want kernel with an empty list that is not nil", kernelLogs.Source, kernelLogs.Files)
 	}
-	if kernelLogs.Events != 0 || kernelLogs.LinesNotLinked == nil || *kernelLogs.LinesNotLinked != 0 {
-		t.Errorf("kernel logs: %d events, lines not linked %v; want 0 and a number that is 0", kernelLogs.Events, kernelLogs.LinesNotLinked)
+	if kernelLogs.Events != 0 || kernelLogs.LinesNotLinked == nil || *kernelLogs.LinesNotLinked != 0 ||
+		kernelLogs.LinesFromOtherPrograms == nil || *kernelLogs.LinesFromOtherPrograms != 0 {
+		t.Errorf("kernel logs: %d events, lines not linked %v, lines from other programs %v; want 0 and two numbers that are 0",
+			kernelLogs.Events, kernelLogs.LinesNotLinked, kernelLogs.LinesFromOtherPrograms)
 	}
 	want := []NodeWithoutLog{{Node: "node-1", Reason: "no system log"}, {Node: "node-2", Reason: "no system log"}}
 	if !slices.Equal(got.NodesWithoutKernelLog, want) {
@@ -178,7 +181,7 @@ func TestBuildKernelLogs(t *testing.T) {
 	files[podsFile] += podYAML("instance-manager-ccc", "node-3")
 	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
 		"logs/messages-20250608": lines(kernelConnect),
-		"logs/messages":          lines(kernelRecovery, kernelLeftOut, kernelNotLinked, kernelRepeated, otherProgram, notParsed),
+		"logs/messages":          lines(kernelRecovery, kernelLeftOut, kernelNotLinked, kernelRepeated, otherProgram, otherVolume, notParsed),
 		"logs/dmesg.log":         lines("[  12.345678] nvme nvme1: starting error recovery in 2 seconds"),
 	})
 	files["nodes/node-2.zip"] = nodeZip("node-2", map[string]string{
@@ -216,12 +219,13 @@ func TestBuildKernelLogs(t *testing.T) {
 	if !slices.Equal(kernelLogs.Files, wantFiles) {
 		t.Errorf("kernel files =\n%v\nwant\n%v", kernelLogs.Files, wantFiles)
 	}
-	// The line of the other program names vol-1, but the tool does not
-	// count it.
+	// Two lines are from another program. One mentions vol-1, and the
+	// other mentions res-vol-1, which is another volume.
 	if kernelLogs.Events != 2 || kernelLogs.LinesLeftOut != 1 || *kernelLogs.LinesNotLinked != 1 ||
-		kernelLogs.LinesNotParsed != 1 || kernelLogs.LinesRepeated != 1 {
-		t.Errorf("kernel logs: %d events, %d left out, %d not linked, %d not parsed, %d repeated; want 2, 1, 1, 1, 1",
-			kernelLogs.Events, kernelLogs.LinesLeftOut, *kernelLogs.LinesNotLinked, kernelLogs.LinesNotParsed, kernelLogs.LinesRepeated)
+		*kernelLogs.LinesFromOtherPrograms != 1 || kernelLogs.LinesNotParsed != 1 || kernelLogs.LinesRepeated != 1 {
+		t.Errorf("kernel logs: %d events, %d left out, %d not linked, %d from other programs, %d not parsed, %d repeated; want 2, 1, 1, 1, 1, 1",
+			kernelLogs.Events, kernelLogs.LinesLeftOut, *kernelLogs.LinesNotLinked, *kernelLogs.LinesFromOtherPrograms,
+			kernelLogs.LinesNotParsed, kernelLogs.LinesRepeated)
 	}
 	if managerLogs := got.LogSources[0]; managerLogs.Events != 3 {
 		t.Errorf("manager logs: %d events, want 3", managerLogs.Events)
