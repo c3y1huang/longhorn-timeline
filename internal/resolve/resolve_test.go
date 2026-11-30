@@ -16,10 +16,10 @@ import (
 // name of the second, as in a real bundle with a restored volume.
 func testFiles() map[string]string {
 	return map[string]string{
-		"volumes.yaml":         listYAML(itemYAML("vol-1", "", "node-1"), itemYAML("res-vol-1", "", "node-1")),
-		"engines.yaml":         listYAML(itemYAML("vol-1-e-0", "vol-1", "node-1"), itemYAML("res-vol-1-e-0", "res-vol-1", "node-1")),
-		"enginefrontends.yaml": listYAML(itemYAML("vol-1-ef-0", "vol-1", "node-1"), itemYAML("res-vol-1-ef-0", "res-vol-1", "node-1")),
-		"replicas.yaml": listYAML(
+		crDir + "volumes.yaml":         listYAML(itemYAML("vol-1", "", "node-1"), itemYAML("res-vol-1", "", "node-1")),
+		crDir + "engines.yaml":         listYAML(itemYAML("vol-1-e-0", "vol-1", "node-1"), itemYAML("res-vol-1-e-0", "res-vol-1", "node-1")),
+		crDir + "enginefrontends.yaml": listYAML(itemYAML("vol-1-ef-0", "vol-1", "node-1"), itemYAML("res-vol-1-ef-0", "res-vol-1", "node-1")),
+		crDir + "replicas.yaml": listYAML(
 			itemYAML("vol-1-r-bbb", "vol-1", "node-2"),
 			itemYAML("res-vol-1-r-ccc", "res-vol-1", "node-3"),
 			itemYAML("vol-1-r-aaa", "vol-1", "node-1"),
@@ -49,7 +49,7 @@ func TestResolve(t *testing.T) {
 
 func TestResolveWithoutEngineFrontendFile(t *testing.T) {
 	files := testFiles()
-	delete(files, "enginefrontends.yaml")
+	delete(files, crDir+"enginefrontends.yaml")
 
 	v, err := Resolve(openBundle(t, files), "vol-1")
 	if err != nil {
@@ -95,11 +95,13 @@ func TestFind(t *testing.T) {
 	}
 }
 
+// openBundle writes the files into a new bundle directory and opens it.
+// The file names are paths from the bundle root.
 func openBundle(t *testing.T, files map[string]string) *bundle.Bundle {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range files {
-		path := filepath.Join(dir, "supportbundle_test", crDir, name)
+		path := filepath.Join(dir, "supportbundle_test", name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
