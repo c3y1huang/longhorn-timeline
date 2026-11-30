@@ -4,6 +4,7 @@ package kernel
 
 import (
 	"cmp"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,6 +19,10 @@ const (
 	// SkipCompressed means that the file is compressed.
 	// The tool cannot read compressed files.
 	SkipCompressed SkipReason = "compressed"
+
+	// SkipTimeFormat means that the lines of the file start with a time
+	// in a format that the tool cannot read. See parseTime.
+	SkipTimeFormat SkipReason = "time format not supported"
 )
 
 // LogFile is one system log file, with the node it belongs to.
@@ -63,8 +68,9 @@ var logPath = regexp.MustCompile(`^nodes/([^/]+)\.zip/[^/]+/logs/(messages|syslo
 // Read the files in this order. An early line can say which volume a device
 // belongs to, and later lines about that device depend on it.
 //
-// A compressed file is also in the result, with Skip set, so that the
-// caller can report it.
+// A file that the tool does not read is also in the result, with Skip set,
+// so that the caller can report it. To find out if the tool can read the
+// times in a file, LogFiles reads the first line of the file.
 //
 // A node without a system log has no file in the result. That is not an
 // error.
@@ -124,7 +130,38 @@ func LogFiles(b *bundle.Bundle) ([]LogFile, error) {
 
 	var files []LogFile
 	for _, f := range found {
+		if f.Skip == "" {
+			supported, err := hasSupportedTimeFormat(b, f.Path)
+			if err != nil {
+				return nil, err
+			}
+			if !supported {
+				f.Skip = SkipTimeFormat
+			}
+		}
 		files = append(files, f.LogFile)
 	}
 	return files, nil
+}
+
+// errStopReading tells bundle.ReadLines to stop reading the file.
+// It is a signal to stop, not a failure.
+var errStopReading = errors.New("stop reading")
+
+// hasSupportedTimeFormat reports whether the tool can read the times in the
+// file. It looks at the first line only. In the bundles seen so far, all
+// lines of a file have the same time format.
+//
+// A file that is empty, or that starts with an empty line, counts as
+// supported.
+func hasSupportedTimeFormat(b *bundle.Bundle, path string) (bool, error) {
+	first := ""
+	err := b.ReadLines(path, func(line bundle.Line) error {
+		first = line.Text
+		return errStopReading
+	})
+	if err != nil && !errors.Is(err, errStopReading) {
+		return false, err
+	}
+	return first == "" || startsWithTime(first), nil
 }
