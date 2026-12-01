@@ -610,13 +610,102 @@ func TestMatchRecoveryNoEvent(t *testing.T) {
 		{"all recoveries", serverLine("info", "Recovering 1 engine frontend(s) from persisted records", "")},
 		{"recovery skipped", serverLine("info", "Engine frontend vol-1-ef-0 already exists in map, skipping recovery", "")},
 
-		// These lines are not only about a recovery.
-		{"deleting", frontendLine("vol-1-ef-0", "info", "Deleting engine frontend", "")},
-		{"deleted", frontendLine("vol-1-ef-0", "info", "Deleted engine frontend", "")},
-
 		// The error of the "failed" line has the same reason.
 		{"target not reachable", frontendLine("vol-1-ef-0", "warning", "NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery of engine frontend vol-1-ef-0, skipping reconnect retries", unreachable)},
 		{"device info not loaded", frontendLine("vol-1-ef-0", "warning", "Failed to load NVMe device info with persisted target 10.42.2.22:20006 for engine frontend vol-1-ef-0, falling back to any available controller", unreachable)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			if e, ok := Match(entry, vol1()); ok {
+				t.Errorf("Match(%q) = %+v, want no event", tt.line, e)
+			}
+		})
+	}
+}
+
+// The first four lines are from a support bundle of Longhorn v1.14.0-dev,
+// with shorter names and fewer fields. The two lines of a failure are from
+// the source of longhorn-spdk-engine.
+//
+// The lines have the name of the engine frontend and the name of the
+// engine. The event is an event of the engine frontend.
+func TestMatchLifecycle(t *testing.T) {
+	const noDevice = "failed to start NVMe/TCP initiator: no route to host"
+	tests := []struct {
+		name       string
+		line       string
+		wantFields map[string]string
+	}{
+		{
+			name:       "creating",
+			line:       frontendLine("vol-1-ef-0", "info", "Creating engine frontend", ` specSize=2147483648 targetAddress="10.42.2.22:20006"`),
+			wantFields: map[string]string{"to": "creating", "targetAddress": "10.42.2.22:20006"},
+		},
+		{
+			name:       "created",
+			line:       frontendLine("vol-1-ef-0", "info", "Created engine frontend", " endpoint=/dev/longhorn/vol-1"),
+			wantFields: map[string]string{"to": "created"},
+		},
+		{
+			name:       "deleting",
+			line:       frontendLine("vol-1-ef-0", "info", "Deleting engine frontend", " hasInitiator=true"),
+			wantFields: map[string]string{"to": "deleting"},
+		},
+		{
+			name:       "deleted",
+			line:       frontendLine("vol-1-ef-0", "info", "Deleted engine frontend", ""),
+			wantFields: map[string]string{"to": "deleted"},
+		},
+		{
+			name:       "create failed",
+			line:       frontendLine("vol-1-ef-0", "error", "Failed to create engine frontend vol-1-ef-0", ` error="`+noDevice+`"`),
+			wantFields: map[string]string{"to": "create failed", "error": noDevice},
+		},
+		{
+			name:       "delete failed",
+			line:       frontendLine("vol-1-ef-0", "error", "Failed to delete engine frontend", ` error="device is busy"`),
+			wantFields: map[string]string{"to": "delete failed", "error": "device is busy"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			got, ok := Match(entry, vol1())
+			if !ok {
+				t.Fatalf("Match(%q) = false, want an event", tt.line)
+			}
+			if got.Kind != event.KindEngineFrontend || got.Object != "vol-1-ef-0" || !maps.Equal(got.Fields, tt.wantFields) {
+				t.Errorf("event = %s %s with fields %v, want enginefrontend vol-1-ef-0 with fields %v",
+					got.Kind, got.Object, got.Fields, tt.wantFields)
+			}
+			if !got.Time.Equal(entry.Time) || got.Source != event.SourceIM || got.Type != event.TypeLifecycle || got.InferredFields != nil {
+				t.Errorf("event = %+v, want the time of the line, source im, type lifecycle, and no inferred fields", got)
+			}
+		})
+	}
+}
+
+func TestMatchLifecycleNoEvent(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+	}{
+		{"engine frontend of another volume", frontendLine("vol-2-ef-0", "info", "Created engine frontend", "")},
+		{"line with the name of the engine only", modeLine("vol-1-e-0", "info", "Created engine frontend", "")},
+
+		// Steps of the same work. They are not the start or the end.
+		{"handling the frontend", frontendLine("vol-1-ef-0", "info", "Handling frontend during engine frontend creation", "")},
+		{"new initiator", frontendLine("vol-1-ef-0", "info", "Creating new initiator for NVMe/TCP frontend: targetAddress: 10.42.2.22:20006", "")},
+
+		// The same words about another kind of object.
+		{"replica created", replicaLine("02:05:23", "info", "Created replica", "")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

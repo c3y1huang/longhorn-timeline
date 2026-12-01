@@ -42,6 +42,12 @@ const (
 	TypeMode       Type = "mode" // the mode of a replica in its engine: RW, WO, or ERR
 	TypeRebuild    Type = "rebuild"
 	TypeRecovery   Type = "recovery"
+
+	// TypeLifecycle is about an object that a program makes or takes
+	// away, for example an engine frontend in an instance-manager. It is
+	// not TypeState, which is the state that Longhorn reports for the
+	// object.
+	TypeLifecycle Type = "lifecycle"
 )
 
 // Event is one state change, together with the log line it came from.

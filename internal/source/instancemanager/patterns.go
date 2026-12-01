@@ -54,6 +54,10 @@ type pattern struct {
 	// fields are event fields that the line implies, such as the mode of
 	// a restore.
 	fields map[string]string
+
+	// copyFields are log fields that the event gets too, with the same
+	// name, if the line has them.
+	copyFields []string
 }
 
 // objectFields are the log fields that can have the name of the program
@@ -237,12 +241,43 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //   - The warnings before a recovery fails, such as "NVMe/TCP target ...
 //     is not reachable during recovery of engine frontend ...". The error
 //     of the "failed" line has the same reason.
-//   - "Deleting engine frontend" and "Deleted engine frontend". They are
-//     not only about a recovery.
+//
+// After a recovery fails, the instance-manager deletes the engine
+// frontend. Those lines are lifecycle events. See the next part.
 //
 // The patterns for "started", "failed", and "removed" with the reason
 // "recovery failed" are tested against a real log. No bundle seen so far
 // has the other lines: they are from the source of longhorn-spdk-engine,
+// v1.14.0-dev.
+//
+// # Lifecycle of an engine frontend
+//
+// The instance-manager makes an engine frontend when a volume is attached,
+// and deletes it when the volume is detached. The engine frontend writes a
+// line before and after each step:
+//
+//	msg="Creating engine frontend" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0 targetAddress="10.42.2.22:20006"
+//	msg="Created engine frontend" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0
+//	msg="Deleting engine frontend" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0
+//	msg="Deleted engine frontend" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0
+//
+// The event is an event of the engine frontend, with the type "lifecycle".
+// Its values are "creating", "created", "create failed", "deleting",
+// "deleted", and "delete failed". A "creating" event has the field
+// "targetAddress": the address of the engine that the engine frontend
+// connects to.
+//
+// The type is not "state". The state of an engine frontend is what
+// Longhorn reports for it, such as "running", and it comes from the
+// longhorn-manager log. These lines say that the object is there in the
+// instance-manager or not.
+//
+// The engine frontend writes "Created engine frontend" two times, one
+// right after the other, from two places in its code. Both lines are
+// events.
+//
+// The four lines of the example are tested against real logs. The two
+// lines for a failure are from the source of longhorn-spdk-engine,
 // v1.14.0-dev.
 var patterns = []pattern{
 	{
@@ -360,6 +395,44 @@ var patterns = []pattern{
 		eventType:     event.TypeRecovery,
 		to:            "superseded",
 	},
+
+	{
+		message:     regexp.MustCompile(`^Creating engine frontend$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "creating",
+		copyFields:  []string{"targetAddress"},
+	},
+	{
+		message:     regexp.MustCompile(`^Created engine frontend$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "created",
+	},
+	{
+		message:     regexp.MustCompile(`^Failed to create engine frontend \S+$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "create failed",
+	},
+	{
+		message:     regexp.MustCompile(`^Deleting engine frontend$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "deleting",
+	},
+	{
+		message:     regexp.MustCompile(`^Deleted engine frontend$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "deleted",
+	},
+	{
+		message:     regexp.MustCompile(`^Failed to delete engine frontend$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "delete failed",
+	},
 }
 
 // modePattern returns the pattern for a message that changes the mode of a
@@ -429,6 +502,11 @@ func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 		}
 		for key, value := range p.fields {
 			fields[key] = value
+		}
+		for _, key := range p.copyFields {
+			if value := e.Fields[key]; value != "" {
+				fields[key] = value
+			}
 		}
 		for key, value := range groups {
 			switch {
