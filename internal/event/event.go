@@ -39,6 +39,7 @@ const (
 	TypeOwner      Type = "owner"
 	TypePort       Type = "port"
 	TypeRestore    Type = "restore"
+	TypeMode       Type = "mode" // the mode of a replica in its engine: RW, WO, or ERR
 )
 
 // Event is one state change, together with the log line it came from.

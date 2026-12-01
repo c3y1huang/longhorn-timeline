@@ -2,6 +2,7 @@ package instancemanager
 
 import (
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
@@ -269,6 +270,202 @@ func TestMatchRestoreCycles(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("events = %v, want %v", got, want)
+		}
+	}
+}
+
+// vol1 is a volume with two replicas.
+func vol1() *resolve.Volume {
+	return &resolve.Volume{
+		Name: "vol-1",
+		Objects: []resolve.Object{
+			{Kind: event.KindVolume, Name: "vol-1"},
+			{Kind: event.KindEngine, Name: "vol-1-e-0"},
+			{Kind: event.KindReplica, Name: "vol-1-r-aaa"},
+			{Kind: event.KindReplica, Name: "vol-1-r-bbb"},
+		},
+	}
+}
+
+// modeLine is a line that the engine with this name wrote.
+func modeLine(engine, level, message, fields string) string {
+	return linePrefix + `time="2026-10-30T02:34:03Z" level=` + level + ` msg="` + message + `"` +
+		` engineName=` + engine + fields + ` volumeName=vol-1`
+}
+
+// The first three lines are from a support bundle of Longhorn v1.14.0-dev,
+// with shorter names. The other lines are from the source of
+// longhorn-spdk-engine. The bundle has the "rebuild failed" line only with
+// "from ERR to ERR": see TestMatchModeNoEvent.
+func TestMatchMode(t *testing.T) {
+	const (
+		refused  = "connection refused"
+		notReady = "failed to start rebuilding"
+	)
+	tests := []struct {
+		name       string
+		line       string
+		wantObject string
+		wantFields map[string]string
+	}{
+		{
+			name:       "replica lost",
+			line:       modeLine("vol-1-e-0", "warning", "Engine failed to get backend vol-1-r-aaa with address 10.42.1.17:20025, mark the mode from RW to ERR", ` error="`+refused+`"`),
+			wantObject: "vol-1-r-aaa",
+			wantFields: map[string]string{"from": "RW", "to": "ERR", "error": refused},
+		},
+		{
+			// The engine did not have the replica before, so the old
+			// mode is empty.
+			name:       "rebuild did not start",
+			line:       modeLine("vol-1-e-0", "error", "Engine failed to start replica vol-1-r-bbb rebuilding, will mark the rebuilding replica mode from  to ERR", ` error="`+notReady+`"`),
+			wantObject: "vol-1-r-bbb",
+			wantFields: map[string]string{"to": "ERR", "error": notReady},
+		},
+		{
+			name:       "rebuild completed",
+			line:       modeLine("vol-1-e-0", "info", "Engine succeeded to finish rebuilding dst replica vol-1-r-bbb, will update the mode from WO to RW", ""),
+			wantObject: "vol-1-r-bbb",
+			wantFields: map[string]string{"from": "WO", "to": "RW"},
+		},
+		{
+			name:       "rebuild failed",
+			line:       modeLine("vol-1-e-0", "error", "Engine failed to finish rebuilding dst replica vol-1-r-bbb, will update the mode from WO to ERR then continue rebuilding src replica vol-1-r-aaa finish", ` error="`+refused+`"`),
+			wantObject: "vol-1-r-bbb",
+			wantFields: map[string]string{"from": "WO", "to": "ERR", "error": refused},
+		},
+
+		{
+			// The replica whose mode changes is the second one.
+			name:       "shallow copy failed",
+			line:       modeLine("vol-1-e-0", "error", "Engine failed to do shallow copy from src replica vol-1-r-aaa to dst replica vol-1-r-bbb, will mark the rebuilding replica mode from WO to ERR", ""),
+			wantObject: "vol-1-r-bbb",
+			wantFields: map[string]string{"from": "WO", "to": "ERR"},
+		},
+		{
+			// The replica is the third name in the message.
+			name:       "backing image not found",
+			line:       modeLine("vol-1-e-0", "warning", "Failed to get backing image bi-1 with disk UUID 1234 from replica vol-1-r-aaa head parent snap-1, will mark the mode from RW to ERR and continue info update for other replicas", ""),
+			wantObject: "vol-1-r-aaa",
+			wantFields: map[string]string{"from": "RW", "to": "ERR"},
+		},
+		{
+			// The line does not have the old mode.
+			name:       "engine creation",
+			line:       modeLine("vol-1-e-0", "warning", "Failed to get bdev from replica vol-1-r-aaa with address 10.42.1.17:20025 during engine creation, will mark the mode to ERR and continue", ""),
+			wantObject: "vol-1-r-aaa",
+			wantFields: map[string]string{"to": "ERR"},
+		},
+		{
+			// The address and the name of the bdev are empty.
+			name:       "empty address",
+			line:       modeLine("vol-1-e-0", "error", "Engine marked replica vol-1-r-aaa mode from RW to ERR since its address  or bdev name  is empty during ValidateAndUpdate", ""),
+			wantObject: "vol-1-r-aaa",
+			wantFields: map[string]string{"from": "RW", "to": "ERR"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			got, ok := Match(entry, vol1())
+			if !ok {
+				t.Fatalf("Match(%q) = false, want an event", tt.line)
+			}
+			if got.Kind != event.KindReplica || got.Object != tt.wantObject || !maps.Equal(got.Fields, tt.wantFields) {
+				t.Errorf("event = %s %s with fields %v, want replica %s with fields %v",
+					got.Kind, got.Object, got.Fields, tt.wantObject, tt.wantFields)
+			}
+			if !got.Time.Equal(entry.Time) || got.Source != event.SourceIM || got.Type != event.TypeMode || got.InferredFields != nil {
+				t.Errorf("event = %+v, want the time of the line, source im, type mode, and no inferred fields", got)
+			}
+		})
+	}
+}
+
+func TestMatchModeNoEvent(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+	}{
+		// From a real log: the replica was in ERR already.
+		{"mode did not change", modeLine("vol-1-e-0", "error", "Engine failed to finish rebuilding dst replica vol-1-r-bbb, will update the mode from ERR to ERR then continue rebuilding src replica vol-1-r-aaa finish", "")},
+
+		{"replica of another volume", modeLine("vol-1-e-0", "warning", "Engine failed to get backend vol-2-r-aaa with address 10.42.1.17:20025, mark the mode from RW to ERR", "")},
+		{"engine of another volume", modeLine("vol-2-e-0", "warning", "Engine failed to get backend vol-1-r-aaa with address 10.42.1.17:20025, mark the mode from RW to ERR", "")},
+		{"line without the name of the engine", linePrefix + `time="2026-10-30T02:34:03Z" level=warning msg="Engine failed to get backend vol-1-r-aaa with address 10.42.1.17:20025, mark the mode from RW to ERR"`},
+
+		// Only the replica whose mode changes is the object. Here it is
+		// the dst replica, which is not a replica of vol-1.
+		{"src replica of this volume only", modeLine("vol-1-e-0", "error", "Engine failed to do shallow copy from src replica vol-1-r-aaa to dst replica vol-2-r-aaa, will mark the rebuilding replica mode from WO to ERR", "")},
+
+		{"longer message", modeLine("vol-1-e-0", "warning", "Engine failed to get backend vol-1-r-aaa with address 10.42.1.17:20025, mark the mode from RW to ERR again", "")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			if e, ok := Match(entry, vol1()); ok {
+				t.Errorf("Match(%q) = %+v, want no event", tt.line, e)
+			}
+		})
+	}
+}
+
+// modeFormats are the format strings of the lines in engine.go of
+// longhorn-spdk-engine, v1.14.0-dev, that give a change of the mode of a
+// replica in the message of a log line. If the engine changes one of them,
+// copy the new string here, and the test shows which pattern to change.
+var modeFormats = []string{
+	"Failed to get bdev from replica %s with address %s during engine creation, will mark the mode to ERR and continue",
+	"Engine failed to disconnect replica %s with bdev %s during deletion, will update the mode from %v to ERR",
+	"Engine failed to start replica %s rebuilding, will mark the rebuilding replica mode from %v to ERR",
+	"Engine failed to do shallow copy from src replica %s to dst replica %s, will mark the rebuilding replica mode from %v to ERR",
+	"Engine failed to finish rebuilding dst replica %s, will update the mode from %v to ERR then continue rebuilding src replica %s finish",
+	"Engine succeeded to finish rebuilding dst replica %s, will update the mode from %v to RW",
+	"Engine failed to issue operation %s for replica %s snapshot %s, will mark the replica mode from %v to ERR",
+	"Engine marked replica %s mode from %v to ERR since its address %s or bdev name %s is empty during ValidateAndUpdate",
+	"Engine found valid NVMe for replica %v, will update the mode from %s to ERR during ValidateAndUpdate",
+	"Engine found unexpected mode for replica %s with address %s during info update from replica, mark the mode from %v to ERR and continue info update for other replicas",
+	"Engine failed to get backend %s with address %s, mark the mode from %v to ERR",
+	"Failed to get backing image %s with disk UUID %s from replica %s head parent %s, will mark the mode from %v to ERR and continue info update for other replicas",
+}
+
+// Every format string matches one pattern, and every pattern for a mode
+// matches one format string.
+func TestModePatternsCoverSource(t *testing.T) {
+	used := map[int]string{}
+	for _, format := range modeFormats {
+		message := strings.NewReplacer("%s", "name-1", "%v", "name-1").Replace(format)
+		var matched []int
+		for i, p := range patterns {
+			if p.message.MatchString(message) {
+				matched = append(matched, i)
+			}
+		}
+		if len(matched) != 1 {
+			t.Errorf("%q matches %d patterns, want 1", format, len(matched))
+			continue
+		}
+		p := patterns[matched[0]]
+		if p.eventType != event.TypeMode {
+			t.Errorf("%q matches a pattern of the type %s, want mode", format, p.eventType)
+		}
+		if p.message.SubexpIndex("object") < 0 || p.message.SubexpIndex("to") < 0 {
+			t.Errorf("the pattern for %q has no group for the object or the new mode", format)
+		}
+		if other, ok := used[matched[0]]; ok {
+			t.Errorf("%q and %q match the same pattern", format, other)
+		}
+		used[matched[0]] = format
+	}
+	for i, p := range patterns {
+		if _, ok := used[i]; p.eventType == event.TypeMode && !ok {
+			t.Errorf("no format string matches the pattern %s", p.message)
 		}
 	}
 }

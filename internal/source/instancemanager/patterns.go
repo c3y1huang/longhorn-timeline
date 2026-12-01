@@ -12,14 +12,20 @@ import (
 // pattern describes one log line that the timeline shows, and how to turn
 // that line into an event.
 type pattern struct {
-	// message is the regular expression for the log message. The group
-	// named "url" is the URL of a backup. The event gets the name of the
-	// backup from it, in the field "backup".
+	// message is the regular expression for the log message.
+	//
+	// A named group such as (?P<from>...) is saved as the event field
+	// "from". Two groups are different:
+	//   - "object" is the name of the object of the event. A pattern
+	//     without it takes the name from a log field. See objectFields.
+	//   - "url" is the URL of a backup. The event gets the name of the
+	//     backup from it, in the field "backup".
 	message *regexp.Regexp
 
 	eventType event.Type
 
-	// to is the new value.
+	// to is the new value. Leave it empty when a group named "to" has
+	// it.
 	to string
 
 	// toIfCancelled is the new value when the log field "error" says
@@ -32,9 +38,13 @@ type pattern struct {
 	fields map[string]string
 }
 
-// objectFields are the log fields that can have the name of the object, in
-// the order to look at them. The engine writes its name in engineName on
-// every line, and the replica writes its name in replicaName.
+// objectFields are the log fields that can have the name of the program
+// object that wrote the line, in the order to look at them. The engine
+// writes its name in engineName on every line, and the replica writes its
+// name in replicaName.
+//
+// For a pattern without the group "object", this is the object of the
+// event.
 var objectFields = []string{"engineName", "replicaName"}
 
 // cancelledError is in the error of a restore that was cancelled. The
@@ -53,9 +63,12 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 // patterns is the list of log lines that become events.
 //
 // Every event has the field "to", which is the new value.
+// An event also has the field "from" when the line gives the old value.
 //
-// The lines so far are about the restore of a backup. The engine restores
-// a backup of the v2 data engine, and its lines look like this:
+// # Restore of a backup
+//
+// The engine restores a backup of the v2 data engine, and its lines look
+// like this:
 //
 //	msg="Starting a new full restore for backup nfs://host/store?backup=backup-1&volume=vol-1" engineName=res-vol-1-e-0 volumeName=res-vol-1
 //	msg="Found backup restoration error" engineName=res-vol-1-e-0 error="failed to decompress and verify block ..."
@@ -84,6 +97,46 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 // "cancelled" are tested against real logs. No bundle seen so far has the
 // other lines: a restore that completed, a restore on a replica, an
 // incremental restore, and an idle restore.
+//
+// # Mode of a replica
+//
+// An engine keeps a mode for each of its replicas: RW for a replica that
+// has all the data, WO for a replica that is being rebuilt, and ERR for a
+// replica that the engine does not use. The engine writes a line when it
+// changes the mode, and the line says why:
+//
+//	msg="Engine failed to get backend vol-1-r-aaa with address 10.42.1.17:20025, mark the mode from RW to ERR" engineName=vol-1-e-0 error="... connection refused"
+//
+// The event is an event of the replica, with the type "mode". The name of
+// the replica is in the message, at a place that depends on the message.
+// So each message has its own pattern. Some messages name two replicas, and
+// the one whose mode changes is not always the first.
+//
+// Some things to know about these lines:
+//   - The old mode can be empty, when the engine did not have the replica
+//     before. The line then has two spaces: "mode from  to ERR".
+//   - A line can give the same mode as the old and the new one, such as
+//     "from ERR to ERR". Nothing changed, so the line is not an event.
+//   - No line says that a mode changes to WO. The engine sets WO when a
+//     rebuild starts.
+//   - The engine writes most of these lines when it checks its replicas,
+//     every 3 seconds, and not at the time when a replica was lost. So a
+//     kernel line about the path to the same replica can be a few seconds
+//     before or after the event.
+//
+// The patterns are the twelve lines in engine.go of longhorn-spdk-engine,
+// v1.14.0-dev, that give the mode change in the message of an engine log
+// line. Four of them are tested against real
+// logs: "failed to get backend", "failed to start replica ... rebuilding",
+// "failed to finish rebuilding dst replica", and "succeeded to finish
+// rebuilding dst replica". TestModePatternsCoverSource has the full list.
+//
+// Two changes to ERR are not in the list:
+//   - A replica that is being rebuilt reports an error. The engine writes
+//     "Skip WO replica during info update", and the sentence about the
+//     mode is in the log field "error".
+//   - "Dst replica ... is not RW (mode=...), marking it ERR for
+//     linked-clone". The line does not have the old mode.
 var patterns = []pattern{
 	{
 		message:   regexp.MustCompile(`^Starting a new full restore for backup (?P<url>\S+)$`),
@@ -129,17 +182,46 @@ var patterns = []pattern{
 		eventType: event.TypeRestore,
 		to:        "completed",
 	},
+
+	modePattern(`^Failed to get bdev from replica (?P<object>\S+) with address \S* during engine creation, will mark the mode to (?P<to>ERR) and continue$`),
+	modePattern(`^Engine failed to disconnect replica (?P<object>\S+) with bdev \S* during deletion, will update the mode from (?P<from>\S*) to (?P<to>ERR)$`),
+	modePattern(`^Engine failed to start replica (?P<object>\S+) rebuilding, will mark the rebuilding replica mode from (?P<from>\S*) to (?P<to>ERR)$`),
+	// The mode that changes is the mode of the second replica.
+	modePattern(`^Engine failed to do shallow copy from src replica \S+ to dst replica (?P<object>\S+), will mark the rebuilding replica mode from (?P<from>\S*) to (?P<to>ERR)$`),
+	modePattern(`^Engine failed to finish rebuilding dst replica (?P<object>\S+), will update the mode from (?P<from>\S*) to (?P<to>ERR) then continue rebuilding src replica \S+ finish$`),
+	modePattern(`^Engine succeeded to finish rebuilding dst replica (?P<object>\S+), will update the mode from (?P<from>\S*) to (?P<to>RW)$`),
+	modePattern(`^Engine failed to issue operation \S+ for replica (?P<object>\S+) snapshot \S*, will mark the replica mode from (?P<from>\S*) to (?P<to>ERR)$`),
+	modePattern(`^Engine marked replica (?P<object>\S+) mode from (?P<from>\S*) to (?P<to>ERR) since its address \S* or bdev name \S* is empty during ValidateAndUpdate$`),
+	modePattern(`^Engine found valid NVMe for replica (?P<object>\S+), will update the mode from (?P<from>\S*) to (?P<to>ERR) during ValidateAndUpdate$`),
+	modePattern(`^Engine found unexpected mode for replica (?P<object>\S+) with address \S* during info update from replica, mark the mode from (?P<from>\S*) to (?P<to>ERR) and continue info update for other replicas$`),
+	modePattern(`^Engine failed to get backend (?P<object>\S+) with address \S*, mark the mode from (?P<from>\S*) to (?P<to>ERR)$`),
+	// The replica is the third name, after a backing image and a disk.
+	modePattern(`^Failed to get backing image \S* with disk UUID \S* from replica (?P<object>\S+) head parent \S*, will mark the mode from (?P<from>\S*) to (?P<to>ERR) and continue info update for other replicas$`),
+}
+
+// modePattern returns the pattern for a message that changes the mode of a
+// replica. The message has the groups "object" and "to", and "from" if it
+// gives the old mode.
+func modePattern(message string) pattern {
+	return pattern{message: regexp.MustCompile(message), eventType: event.TypeMode}
 }
 
 // Match turns a log line into an event. It returns false when the line is
 // not in patterns, or when the line is about another volume.
 //
-// The object of the event is the engine or the replica that wrote the
-// line. Match takes its name from a log field, and not from the message: a
-// line about a restore also has the name of the volume that the backup was
-// made from, and the line is not about that volume.
+// The object of the event is one of these:
+//   - The engine or the replica that wrote the line. Match takes its name
+//     from a log field, and not from the message: a line about a restore
+//     also has the name of the volume that the backup was made from, and
+//     the line is not about that volume.
+//   - The replica that the pattern finds in the message, for a line that an
+//     engine wrote about one of its replicas. The engine and the replica
+//     must both belong to the volume.
 //
 // The event has the log field "error", if the line has it.
+//
+// Match returns false for a line that gives the same value as the old and
+// the new one: nothing changed.
 //
 // Match does not know which file the line came from. The caller must set
 // the node, file, line number, and raw text of the event.
@@ -148,8 +230,8 @@ var patterns = []pattern{
 // be read in order. See DMTracker.
 func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 	for _, p := range patterns {
-		groups := p.message.FindStringSubmatch(e.Message)
-		if groups == nil {
+		groups, ok := namedGroups(p.message, e.Message)
+		if !ok {
 			continue
 		}
 
@@ -164,21 +246,39 @@ func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 		if !ok {
 			return event.Event{}, false
 		}
+		if inMessage := groups["object"]; inMessage != "" {
+			if object, ok = v.Find(inMessage); !ok {
+				return event.Event{}, false
+			}
+		}
 
-		fields := map[string]string{"to": p.to}
+		fields := map[string]string{}
+		if err := e.Fields["error"]; err != "" {
+			fields["error"] = err
+		}
 		for key, value := range p.fields {
 			fields[key] = value
 		}
-		if i := p.message.SubexpIndex("url"); i >= 0 {
-			if m := backupName.FindStringSubmatch(groups[i]); m != nil {
-				fields["backup"] = m[1]
+		for key, value := range groups {
+			switch {
+			case key == "object" || value == "":
+				// Skip the object, and a group that matched nothing.
+			case key == "url":
+				if m := backupName.FindStringSubmatch(value); m != nil {
+					fields["backup"] = m[1]
+				}
+			default:
+				fields[key] = value
 			}
 		}
-		if err := e.Fields["error"]; err != "" {
-			fields["error"] = err
-			if p.toIfCancelled != "" && strings.Contains(err, cancelledError) {
-				fields["to"] = p.toIfCancelled
-			}
+		if p.to != "" {
+			fields["to"] = p.to
+		}
+		if p.toIfCancelled != "" && strings.Contains(e.Fields["error"], cancelledError) {
+			fields["to"] = p.toIfCancelled
+		}
+		if fields["from"] == fields["to"] {
+			return event.Event{}, false
 		}
 		return event.Event{
 			Time:   e.Time,
@@ -190,4 +290,20 @@ func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 		}, true
 	}
 	return event.Event{}, false
+}
+
+// namedGroups returns the named groups of the pattern in the text, by
+// name. It returns false if the text does not match the pattern.
+func namedGroups(pattern *regexp.Regexp, text string) (map[string]string, bool) {
+	m := pattern.FindStringSubmatch(text)
+	if m == nil {
+		return nil, false
+	}
+	groups := map[string]string{}
+	for i, name := range pattern.SubexpNames() {
+		if name != "" {
+			groups[name] = m[i]
+		}
+	}
+	return groups, true
 }
