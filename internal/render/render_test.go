@@ -24,6 +24,7 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 			{Kind: event.KindEngine, Name: "vol-1-e-0", Node: "node-1"},
 			{Kind: event.KindReplica, Name: "vol-1-r-aaa", Node: "node-2"},
 		},
+		DeviceMapperDevices: []timeline.DeviceMapperDevice{},
 		LogSources: []timeline.LogSource{
 			{
 				Logs: source.Logs{Source: event.SourceManager, Files: []source.LogFile{
@@ -186,6 +187,47 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	}
 }
 
+// testDevices is a device-mapper device of vol-1 that was removed and
+// created again.
+func testDevices() []timeline.DeviceMapperDevice {
+	const file = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log"
+	return []timeline.DeviceMapperDevice{
+		{
+			Node: "node-1", Device: "dm-1", Name: "vol-1",
+			Start: timeline.LogPosition{Time: at("07:25:17.562909383"), File: file, Line: 209, Controller: "nvme1", Namespace: "nvme1n1"},
+			End:   &timeline.LogPosition{Time: at("07:33:57.89181728"), File: file, Line: 292},
+		},
+		{
+			Node: "node-1", Device: "dm-1", Name: "vol-1",
+			Start: timeline.LogPosition{Time: at("07:34:03.559704159"), File: file, Line: 318, Controller: "nvme2", Namespace: "nvme1n1"},
+		},
+	}
+}
+
+// The device-mapper devices of the volume are between the objects and the
+// events, also when the kernel events are hidden. A device with no end has
+// no "to".
+func TestTextDeviceMapperDevices(t *testing.T) {
+	const want = `Volume:   vol-1 (data engine v2)
+Objects:  engines: 1, engine frontends: 0, replicas: 1
+Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z
+          dm-1 on node-1, from 2026-11-25T07:34:03.559Z
+Events:   0
+Hidden:   0 kernel events
+` + summary
+	tl := testTimeline(nil)
+	tl.DeviceMapperDevices = testDevices()
+	tl.ShownSources = []event.Source{event.SourceManager}
+
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, want) {
+		t.Errorf("Text() =\n%s\nwant it to start with\n%s", got, want)
+	}
+}
+
 // The nodes whose kernel log the tool did not read are named between the
 // notes and the events.
 func TestTextNodesWithoutKernelLog(t *testing.T) {
@@ -313,6 +355,7 @@ func TestJSON(t *testing.T) {
       "node": "node-2"
     }
   ],
+  "deviceMapperDevices": [],
   "logSources": [
     {
       "source": "manager",
@@ -444,6 +487,56 @@ func TestJSONKernelDropped(t *testing.T) {
 	}
 	if got := out.String(); !strings.HasSuffix(got, want) {
 		t.Errorf("JSON() =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
+// JSON has the two log lines of each device-mapper device. A device with
+// no end has no "end". The line that removes a device does not name a
+// controller or a namespace.
+func TestJSONDeviceMapperDevices(t *testing.T) {
+	tl := testTimeline([]event.Event{})
+	tl.DeviceMapperDevices = testDevices()
+
+	const want = `
+  "deviceMapperDevices": [
+    {
+      "node": "node-1",
+      "device": "dm-1",
+      "name": "vol-1",
+      "start": {
+        "time": "2026-11-25T07:25:17.562909383Z",
+        "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
+        "line": 209,
+        "controller": "nvme1",
+        "namespace": "nvme1n1"
+      },
+      "end": {
+        "time": "2026-11-25T07:33:57.89181728Z",
+        "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
+        "line": 292
+      }
+    },
+    {
+      "node": "node-1",
+      "device": "dm-1",
+      "name": "vol-1",
+      "start": {
+        "time": "2026-11-25T07:34:03.559704159Z",
+        "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
+        "line": 318,
+        "controller": "nvme2",
+        "namespace": "nvme1n1"
+      }
+    }
+  ],
+  "logSources": [
+`
+	var out bytes.Buffer
+	if err := JSON(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, want) {
+		t.Errorf("JSON() =\n%s\nwant it to have\n%s", got, want)
 	}
 }
 

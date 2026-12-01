@@ -51,6 +51,8 @@ const kernelDroppedNote = `                 The kernel limits how many lines of 
 //
 //	Volume:   vol-1 (data engine v2)
 //	Objects:  engines: 1, engine frontends: 1, replicas: 3
+//	Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z
+//	          dm-1 on node-1, from 2026-11-25T07:34:03.559Z
 //	Events:   29
 //
 //	LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS
@@ -71,6 +73,10 @@ const kernelDroppedNote = `                 The kernel limits how many lines of 
 //	2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 //
 // It applies these rules:
+//   - The "Devices" lines have the device-mapper devices of the volume,
+//     one on each line. A device with no "to" has no end in the
+//     instance-manager logs. The lines are left out if the volume has no
+//     such device.
 //   - A "Hidden" line follows the "Events" line for each log source that
 //     is not in ShownSources, for example "Hidden:   8 kernel events".
 //     The events table does not have these events.
@@ -102,14 +108,26 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	if outOfOrder > 0 {
 		events += fmt.Sprintf(" (%d out of order, marked with *)", outOfOrder)
 	}
+	devices := ""
+	for i, d := range t.DeviceMapperDevices {
+		label := "Devices:  "
+		if i > 0 {
+			label = "          "
+		}
+		devices += fmt.Sprintf("%s%s on %s, from %s", label, d.Device, d.Node, d.Start.Time.UTC().Format(timeFormat))
+		if d.End != nil {
+			devices += " to " + d.End.Time.UTC().Format(timeFormat)
+		}
+		devices += "\n"
+	}
 	hidden := ""
 	for _, logs := range t.LogSources {
 		if !slices.Contains(t.ShownSources, logs.Source) {
 			hidden += fmt.Sprintf("Hidden:   %d %s events\n", logs.Events, logs.Source)
 		}
 	}
-	if _, err := fmt.Fprintf(w, "Volume:   %s\nObjects:  %s\nEvents:   %s\n%s\n",
-		volume, objectCounts(t.Objects), events, hidden); err != nil {
+	if _, err := fmt.Fprintf(w, "Volume:   %s\nObjects:  %s\n%sEvents:   %s\n%s\n",
+		volume, objectCounts(t.Objects), devices, events, hidden); err != nil {
 		return err
 	}
 
@@ -292,6 +310,11 @@ func quoteIfNeeded(value string) string {
 //	  "volume": "vol-1",
 //	  "dataEngine": "v2",
 //	  "objects": [{"kind": "volume", "name": "vol-1", "node": "node-1"}, ...],
+//	  "deviceMapperDevices": [
+//	    {"node": "node-1", "device": "dm-1", "name": "vol-1",
+//	     "start": {"time": "2026-11-25T07:25:17.562909383Z", "file": "...", "line": 209, "controller": "nvme1", "namespace": "nvme1n1"},
+//	     "end": {"time": "2026-11-25T07:33:57.89181728Z", "file": "...", "line": 292}}
+//	  ],
 //	  "logSources": [
 //	    {"source": "manager", "files": [{"path": "...", "node": "node-1"}], "events": 21, "linesLeftOut": 60},
 //	    {"source": "kernel", "files": [...], "events": 8, "linesLeftOut": 0, "linesNotLinked": 0, "linesFromOtherPrograms": 6},
@@ -306,6 +329,9 @@ func quoteIfNeeded(value string) string {
 //	    {"time": "2026-11-25T07:25:11.287315024Z", "node": "node-2", ...}
 //	  ]
 //	}
+//
+// A device-mapper device with no end in the instance-manager logs has no
+// "end".
 func JSON(w io.Writer, t *timeline.Timeline) error {
 	return writeJSON(w, t)
 }

@@ -3,6 +3,7 @@ package timeline
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -385,6 +386,7 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 			creatingDMDevice("07:25:17", "res-vol-1"),
 			creatingDeviceNode("07:25:17", "res-vol-1", "254:1"),
 			imLine("07:25:18", "Start watching instances", ""),
+			imLine("07:30:00", "Removing linear dm device", " name=vol-1"),
 		),
 		"logs/messages": lines(
 			dm0Mounted,
@@ -446,13 +448,52 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 	if imLogs.Source != event.SourceIM || !slices.Equal(imLogs.Files, wantFiles) {
 		t.Errorf("im logs = %s with files\n%v\nwant im with\n%v", imLogs.Source, imLogs.Files, wantFiles)
 	}
-	// Six lines mention vol-1 in the files that the tool reads: two in the
-	// log of the pod that is gone, two in the node files, and two on
+	// Seven lines mention vol-1 in the files that the tool reads: two in
+	// the log of the pod that is gone, three in the node files, and two on
 	// node-2. The lines about res-vol-1 do not count.
-	if imLogs.Events != 0 || imLogs.LinesLeftOut != 6 || imLogs.LinesNotLinked != nil || imLogs.LinesFromOtherPrograms != nil {
-		t.Errorf("im logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 0, 6, nil, and nil",
+	if imLogs.Events != 0 || imLogs.LinesLeftOut != 7 || imLogs.LinesNotLinked != nil || imLogs.LinesFromOtherPrograms != nil {
+		t.Errorf("im logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 0, 7, nil, and nil",
 			imLogs.Events, imLogs.LinesLeftOut, imLogs.LinesNotLinked, imLogs.LinesFromOtherPrograms)
 	}
+
+	// The list has the devices of vol-1 on the nodes that are known, and
+	// not the device of res-vol-1. The device on node-1 has an end, and
+	// the device on node-2 has none.
+	day := func(hour, minute, second int) time.Time {
+		return time.Date(2026, 11, 25, hour, minute, second, 0, time.UTC)
+	}
+	wantDevices := []DeviceMapperDevice{
+		{
+			Node: "node-1", Device: "dm-0", Name: "vol-1",
+			Start: LogPosition{Time: day(7, 24, 39), File: oldNodeFile, Line: 1, Controller: "nvme1", Namespace: "nvme1n1"},
+			End:   &LogPosition{Time: day(7, 30, 0), File: nodeFile, Line: 5},
+		},
+		{
+			Node: "node-2", Device: "dm-3", Name: "vol-1",
+			Start: LogPosition{Time: day(7, 20, 0), File: node2PodLog, Line: 1, Controller: "nvme1", Namespace: "nvme1n1"},
+		},
+	}
+	sameDevice := func(x, y DeviceMapperDevice) bool {
+		sameEnd := (x.End == nil) == (y.End == nil) && (x.End == nil || *x.End == *y.End)
+		x.End, y.End = nil, nil
+		return x == y && sameEnd
+	}
+	if !slices.EqualFunc(got.DeviceMapperDevices, wantDevices, sameDevice) {
+		t.Errorf("DeviceMapperDevices =\n%s\nwant\n%s", describeDevices(got.DeviceMapperDevices), describeDevices(wantDevices))
+	}
+}
+
+// describeDevices prints the devices with the End that a pointer hides.
+func describeDevices(devices []DeviceMapperDevice) string {
+	text := ""
+	for _, d := range devices {
+		text += fmt.Sprintf("%s %s %s start %+v", d.Node, d.Device, d.Name, d.Start)
+		if d.End != nil {
+			text += fmt.Sprintf(" end %+v", *d.End)
+		}
+		text += "\n"
+	}
+	return text
 }
 
 func TestBuildUnknownVolume(t *testing.T) {
@@ -479,6 +520,9 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 		if logs.Files == nil || len(logs.Files) != 0 {
 			t.Errorf("%s files = %#v, want an empty list that is not nil", logs.Source, logs.Files)
 		}
+	}
+	if got.DeviceMapperDevices == nil || len(got.DeviceMapperDevices) != 0 {
+		t.Errorf("DeviceMapperDevices = %#v, want an empty list that is not nil", got.DeviceMapperDevices)
 	}
 }
 
