@@ -19,7 +19,9 @@ const (
 	podsFile   = "yamls/namespaced/longhorn-system/v1/pods.yaml"
 	managerLog = "logs/longhorn-system/longhorn-manager-aaa/longhorn-manager.log"
 
-	podsYAML = "items:\n- metadata:\n    name: longhorn-manager-aaa\n  spec:\n    nodeName: node-1\n"
+	podsYAML = "items:\n- metadata:\n    name: longhorn-manager-aaa\n  spec:\n    nodeName: node-1\n" +
+		"- metadata:\n    labels:\n      longhorn.io/data-engine: v2\n    name: instance-manager-bbb\n  spec:\n    nodeName: node-1\n"
+	imPodLog = "logs/longhorn-system/instance-manager-bbb/instance-manager.log"
 )
 
 func TestBuild(t *testing.T) {
@@ -31,8 +33,9 @@ func TestBuild(t *testing.T) {
 		crDir + "engines.yaml": "items:\n- metadata:\n    name: vol-1-e-0\n  spec:\n    volumeName: vol-1\n",
 		podsFile:               podsYAML,
 		managerLog:             "",
+		imPodLog:               "",
 	}, map[string][]string{
-		"node-1": {"logs/messages", "logs/messages-20250608.xz", "logs/dmesg.log"},
+		"node-1": {"logs/messages", "logs/messages-20250608.xz", "logs/dmesg.log", "logs/instance-manager-v2.log"},
 	})
 
 	got, err := Build(b)
@@ -54,6 +57,10 @@ func TestBuild(t *testing.T) {
 				{Path: "nodes/node-1.zip/node-1/logs/messages-20250608.xz", Node: "node-1", Skip: "compressed"},
 				{Path: "nodes/node-1.zip/node-1/logs/messages", Node: "node-1"},
 			}},
+			{Source: event.SourceIM, Files: []source.LogFile{
+				{Path: "nodes/node-1.zip/node-1/logs/instance-manager-v2.log", Node: "node-1"},
+				{Path: imPodLog, Node: "node-1", Skip: "node file read instead"},
+			}},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -73,6 +80,7 @@ func TestBuildBundleWithoutVolumesAndLogs(t *testing.T) {
 		LogSources: []source.Logs{
 			{Source: event.SourceManager, Files: []source.LogFile{}},
 			{Source: event.SourceKernel, Files: []source.LogFile{}},
+			{Source: event.SourceIM, Files: []source.LogFile{}},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

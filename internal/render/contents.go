@@ -22,6 +22,7 @@ import (
 //	LOG SOURCE  FILES  SKIPPED
 //	manager     3      0
 //	kernel      3      1
+//	im          9      3
 //
 // It applies these rules:
 //   - A line at the top is left out if the bundle does not have the value.

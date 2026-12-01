@@ -10,6 +10,7 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
 	"github.com/c3y1huang/longhorn-timeline/internal/source"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/instancemanager"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/kernel"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/manager"
 )
@@ -27,8 +28,14 @@ type Contents struct {
 	// the bundle end shortly after this time.
 	CollectedAt string `json:"collectedAt,omitempty"`
 
-	Volumes    []resolve.VolumeSummary `json:"volumes"`
-	LogSources []source.Logs           `json:"logSources"`
+	Volumes []resolve.VolumeSummary `json:"volumes"`
+
+	// LogSources has one entry for each kind of log: the longhorn-manager
+	// logs, the kernel logs, and the instance-manager logs. An entry lists
+	// the files in the bundle, also the ones that the tool does not read.
+	//
+	// The show command does not read the instance-manager logs yet.
+	LogSources []source.Logs `json:"logSources"`
 }
 
 // Build reads the bundle and returns its contents.
@@ -74,6 +81,15 @@ func Build(b *bundle.Bundle) (*Contents, error) {
 		kernelLogs.Files = append(kernelLogs.Files, source.LogFile{Path: f.Path, Node: f.Node, Skip: string(f.Skip)})
 	}
 
-	c.LogSources = []source.Logs{managerLogs, kernelLogs}
+	imFiles, err := instancemanager.LogFiles(b)
+	if err != nil {
+		return nil, err
+	}
+	imLogs := source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}
+	for _, f := range imFiles {
+		imLogs.Files = append(imLogs.Files, source.LogFile{Path: f.Path, Node: f.Node, Skip: f.Skip})
+	}
+
+	c.LogSources = []source.Logs{managerLogs, kernelLogs, imLogs}
 	return c, nil
 }
