@@ -35,7 +35,7 @@ func TestBuild(t *testing.T) {
 		managerLog:             "",
 		imPodLog:               "",
 	}, map[string][]string{
-		"node-1": {"logs/messages", "logs/messages-20250608.xz", "logs/dmesg.log", "logs/instance-manager-v2.log"},
+		"node-1": {"logs/messages", "logs/messages-20250608.xz", "logs/dmesg.log", "logs/instance-manager-v2.log", "logs/spdk_tgt.log"},
 	})
 
 	got, err := Build(b)
@@ -61,6 +61,9 @@ func TestBuild(t *testing.T) {
 				{Path: "nodes/node-1.zip/node-1/logs/instance-manager-v2.log", Node: "node-1"},
 				{Path: imPodLog, Node: "node-1", Skip: "node file read instead"},
 			}},
+			{Source: event.SourceSPDK, Files: []source.LogFile{
+				{Path: "nodes/node-1.zip/node-1/logs/spdk_tgt.log", Node: "node-1"},
+			}},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -81,6 +84,7 @@ func TestBuildBundleWithoutVolumesAndLogs(t *testing.T) {
 			{Source: event.SourceManager, Files: []source.LogFile{}},
 			{Source: event.SourceKernel, Files: []source.LogFile{}},
 			{Source: event.SourceIM, Files: []source.LogFile{}},
+			{Source: event.SourceSPDK, Files: []source.LogFile{}},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

@@ -1,7 +1,7 @@
 // Package source describes the logs that the tool reads. The packages
 // below it read them: manager reads the longhorn-manager logs, kernel
-// reads the system log of each node, and instancemanager reads the
-// instance-manager logs. Package logline reads one line of a log that a
+// reads the system log of each node, instancemanager reads the
+// instance-manager logs, and spdk reads the spdk_tgt logs. Package logline reads one line of a log that a
 // Longhorn program wrote.
 package source
 

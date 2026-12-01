@@ -13,6 +13,7 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/source/instancemanager"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/kernel"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/manager"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/spdk"
 )
 
 // metadataFile is the file at the bundle root that describes the bundle.
@@ -31,10 +32,11 @@ type Contents struct {
 	Volumes []resolve.VolumeSummary `json:"volumes"`
 
 	// LogSources has one entry for each kind of log: the longhorn-manager
-	// logs, the kernel logs, and the instance-manager logs. An entry lists
-	// the files in the bundle, also the ones that the tool does not read.
+	// logs, the kernel logs, the instance-manager logs, and the spdk_tgt
+	// logs. An entry lists the files in the bundle, also the ones that the
+	// tool does not read.
 	//
-	// The show command does not read the instance-manager logs yet.
+	// The show command does not read the spdk_tgt logs yet.
 	LogSources []source.Logs `json:"logSources"`
 }
 
@@ -90,6 +92,15 @@ func Build(b *bundle.Bundle) (*Contents, error) {
 		imLogs.Files = append(imLogs.Files, source.LogFile{Path: f.Path, Node: f.Node, Skip: f.Skip})
 	}
 
-	c.LogSources = []source.Logs{managerLogs, kernelLogs, imLogs}
+	spdkFiles, err := spdk.LogFiles(b)
+	if err != nil {
+		return nil, err
+	}
+	spdkLogs := source.Logs{Source: event.SourceSPDK, Files: []source.LogFile{}}
+	for _, f := range spdkFiles {
+		spdkLogs.Files = append(spdkLogs.Files, source.LogFile{Path: f.Path, Node: f.Node})
+	}
+
+	c.LogSources = []source.Logs{managerLogs, kernelLogs, imLogs, spdkLogs}
 	return c, nil
 }
