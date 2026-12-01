@@ -25,6 +25,17 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 // outOfOrderNote explains the * that Text puts after a time.
 const outOfOrderNote = "* The time is earlier than a previous event from the same log file."
 
+const (
+	// longValue is the length from which Text shortens a field value,
+	// in characters. An error that wraps other errors can have a
+	// thousand characters.
+	longValue = 200
+
+	// keptOfLongValue is the number of characters that a shortened value
+	// keeps at its start, and again at its end.
+	keptOfLongValue = 80
+)
+
 // logSourceNotes explains four columns of the log source table.
 const logSourceNotes = `LEFT OUT        manager, im, spdk: log lines that mention the volume but are not events
                 kernel: lines about a device of the volume that are not events
@@ -156,8 +167,10 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //     "Events" line then also has the number of log lines, for example
 //     "Events:   28 (from 35 log lines)". The EVENTS column of the log
 //     source table always counts log lines.
+//   - A long field value is shortened. See shorten.
 //
-// Text leaves out the file, line number, and raw log line. JSON has them.
+// Text leaves out the file, line number, and raw log line. JSON has them,
+// and the full field values.
 func Text(w io.Writer, t *timeline.Timeline) error {
 	outOfOrder, logLines := 0, 0
 	for _, e := range t.Events {
@@ -420,7 +433,8 @@ func objectCounts(objects []resolve.Object) string {
 //   - The event type, for example "state".
 //   - The new value. If the event has the old value, it is "old -> new".
 //   - The other fields as key=value, in alphabetical order. A field in
-//     InferredFields has "(inferred)" after it.
+//     InferredFields has "(inferred)" after it. A long value is
+//     shortened. See shorten.
 //
 // For example: "state: attached, node=node-1".
 func change(e event.Event) string {
@@ -439,7 +453,7 @@ func change(e event.Event) string {
 		if key == "to" || (key == "from" && hasTo) {
 			continue
 		}
-		part := key + "=" + quoteIfNeeded(e.Fields[key])
+		part := key + "=" + quoteIfNeeded(shorten(e.Fields[key]))
 		if slices.Contains(e.InferredFields, key) {
 			part += " (inferred)"
 		}
@@ -447,6 +461,26 @@ func change(e event.Event) string {
 	}
 
 	return string(e.Type) + ": " + strings.Join(parts, ", ")
+}
+
+// shorten cuts the middle out of a long value. It keeps the start and the
+// end, and says how many characters it left out:
+//
+//	failed to decompress and verify block ... [760 characters left out] ....blk: no such file or directory
+//
+// It keeps both ends because of the errors of the Longhorn programs. Such
+// an error starts with what the program was doing, and ends with the
+// cause.
+//
+// shorten returns a value with fewer than longValue characters as it is.
+func shorten(value string) string {
+	characters := []rune(value)
+	if len(characters) < longValue {
+		return value
+	}
+	leftOut := len(characters) - 2*keptOfLongValue
+	return fmt.Sprintf("%s [%d characters left out] %s",
+		string(characters[:keptOfLongValue]), leftOut, string(characters[len(characters)-keptOfLongValue:]))
 }
 
 // quoteIfNeeded puts quotes around a value that has a space, a comma, or a

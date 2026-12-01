@@ -553,11 +553,36 @@ func TestChange(t *testing.T) {
 		{"other fields in alphabetical order", map[string]string{"to": "attached", "node": "node-1", "disk": "disk-1"}, "state: attached, disk=disk-1, node=node-1"},
 		{"value with a comma", map[string]string{"to": "restarted", "error": "timeout, retry"}, `state: restarted, error="timeout, retry"`},
 		{"no new value", map[string]string{"port": "20001"}, "state: port=20001"},
+		{
+			"long value",
+			map[string]string{"to": "error", "error": "failed to read " + strings.Repeat("a", 70) + strings.Repeat("b", 100) + strings.Repeat("c", 61) + ": no such file or directory"},
+			`state: error, error="failed to read ` + strings.Repeat("a", 65) + ` [113 characters left out] ` + strings.Repeat("c", 53) + `: no such file or directory"`,
+		},
 	}
 	for _, tt := range tests {
 		got := change(event.Event{Type: event.TypeState, Fields: tt.fields})
 		if got != tt.want {
 			t.Errorf("%s: change() = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// A value is shortened from 200 characters on. The count is in characters,
+// and not in bytes.
+func TestShorten(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"short value", "no such file or directory", "no such file or directory"},
+		{"one character under the limit", strings.Repeat("a", 199), strings.Repeat("a", 199)},
+		{"at the limit", strings.Repeat("a", 100) + strings.Repeat("b", 100), strings.Repeat("a", 80) + " [40 characters left out] " + strings.Repeat("b", 80)},
+		{"characters of more than one byte", strings.Repeat("é", 100) + strings.Repeat("ü", 100), strings.Repeat("é", 80) + " [40 characters left out] " + strings.Repeat("ü", 80)},
+	}
+	for _, tt := range tests {
+		if got := shorten(tt.value); got != tt.want {
+			t.Errorf("%s: shorten() = %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }
