@@ -45,11 +45,11 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 				LinesFromOtherPrograms: &fromOtherPrograms,
 			},
 		},
-		ShownSources:          []event.Source{event.SourceManager, event.SourceKernel},
-		NodesWithoutKernelLog: []timeline.NodeWithoutLog{},
-		KernelDropped:         []timeline.KernelDropped{},
-		Starts:                []timeline.Start{},
-		Events:                events,
+		ShownSources:    []event.Source{event.SourceManager, event.SourceKernel},
+		NodesWithoutLog: []timeline.NodeWithoutLog{},
+		KernelDropped:   []timeline.KernelDropped{},
+		Starts:          []timeline.Start{},
+		Events:          events,
 	}
 }
 
@@ -392,20 +392,29 @@ Events:   0
 	}
 }
 
-// The nodes whose kernel log the tool did not read are named between the
-// notes and the events.
-func TestTextNodesWithoutKernelLog(t *testing.T) {
+// The nodes where the tool did not read a log are named between the notes
+// and the events, with the log sources that they lack. A source whose
+// files the tool skips has the reasons.
+func TestTextNodesWithoutLog(t *testing.T) {
 	const want = `                says nothing: the program wrote no line, or the log was cut off.
 
-No kernel log:  node-2 (system log not read: compressed, time format not supported)
-                node-3 (no system log)
+No log:   node-2 (kernel: compressed and time format not supported)
+          node-3 (manager, kernel, im v1, im v2, spdk)
 
 TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 `
 	tl := testTimeline(nil)
-	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{
-		{Node: "node-2", Reason: "system log not read: compressed, time format not supported"},
-		{Node: "node-3", Reason: "no system log"},
+	tl.NodesWithoutLog = []timeline.NodeWithoutLog{
+		{Node: "node-2", Missing: []timeline.MissingLog{
+			{Source: event.SourceKernel, Reasons: []string{"compressed", "time format not supported"}},
+		}},
+		{Node: "node-3", Missing: []timeline.MissingLog{
+			{Source: event.SourceManager},
+			{Source: event.SourceKernel},
+			{Source: event.SourceIM, DataEngine: "v1"},
+			{Source: event.SourceIM, DataEngine: "v2"},
+			{Source: event.SourceSPDK},
+		}},
 	}
 	var out bytes.Buffer
 	if err := Text(&out, tl); err != nil {
@@ -416,13 +425,18 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	}
 }
 
+// withoutKernelLog is a node that lacks only its system log.
+func withoutKernelLog(node string) []timeline.NodeWithoutLog {
+	return []timeline.NodeWithoutLog{{Node: node, Missing: []timeline.MissingLog{{Source: event.SourceKernel}}}}
+}
+
 // The text has one "Kernel dropped" line for each node and each kind of
 // line, with the sum of the counts. The lines come after the nodes without
-// a kernel log, also when the kernel events are hidden. The reports about
+// a log, also when the kernel events are hidden. The reports about
 // ext4 mount lines and about ext4 unmount lines are one kind of line.
 func TestTextKernelDropped(t *testing.T) {
 	const want = `
-No kernel log:  node-3 (no system log)
+No log:   node-3 (kernel)
 
 Kernel dropped:  node-1  I/O error lines               252  reported 2026-11-25T07:40:05.000Z to 2026-11-25T07:49:55.500Z
                  node-1  I/O requeued or failed lines  7    reported 2026-11-25T07:40:05.100Z
@@ -445,7 +459,7 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 `
 	tl := testTimeline(nil)
 	tl.ShownSources = []event.Source{event.SourceManager}
-	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{{Node: "node-3", Reason: "no system log"}}
+	tl.NodesWithoutLog = withoutKernelLog("node-3")
 	tl.KernelDropped = []timeline.KernelDropped{
 		{Time: at("07:40:05"), Node: "node-1", Name: "blk_print_req_error", Lines: "I/O error", Count: 12},
 		{Time: at("07:40:05.1"), Node: "node-1", Name: "nvme_ns_head_submit_bio", Lines: "I/O requeued or failed", Count: 7},
@@ -465,24 +479,24 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 
 // The "Started" lines have the boots of the nodes and the starts of the
 // instance-managers, in the order of the list. They come after the nodes
-// without a kernel log, also when the kernel events are hidden. An
+// without a log, also when the kernel events are hidden. An
 // instance-manager whose data engine is not known has no data engine, and
 // one whose node is not known has no node.
 func TestTextStarted(t *testing.T) {
 	const want = `
-No kernel log:  node-3 (no system log)
+No log:   node-3 (kernel)
 
-Started:                im      2026-11-25T07:05:00.000Z
-                node-1  kernel  2026-11-25T07:10:00.000Z
-                node-1  spdk    2026-11-25T07:10:10.250Z
-                node-1  im v2   2026-11-25T07:10:11.500Z
-                node-2  im v2   2026-11-25T06:00:00.000Z
+Started:          im      2026-11-25T07:05:00.000Z
+          node-1  kernel  2026-11-25T07:10:00.000Z
+          node-1  spdk    2026-11-25T07:10:10.250Z
+          node-1  im v2   2026-11-25T07:10:11.500Z
+          node-2  im v2   2026-11-25T06:00:00.000Z
 
 TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 `
 	tl := testTimeline(nil)
 	tl.ShownSources = []event.Source{event.SourceManager}
-	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{{Node: "node-3", Reason: "no system log"}}
+	tl.NodesWithoutLog = withoutKernelLog("node-3")
 	tl.Starts = []timeline.Start{
 		{Time: at("07:05:00"), Source: event.SourceIM},
 		{Time: at("07:10:00"), Node: "node-1", Source: event.SourceKernel},
@@ -699,7 +713,7 @@ func TestJSON(t *testing.T) {
     "manager",
     "kernel"
   ],
-  "nodesWithoutKernelLog": [],
+  "nodesWithoutLog": [],
   "kernelDropped": [],
   "starts": [],
   "events": [
@@ -770,7 +784,7 @@ func TestJSONKernelDropped(t *testing.T) {
 		Raw: "2026-11-25T07:40:05+00:00 node-1 kernel: blk_print_req_error: 12 callbacks suppressed",
 	}}
 
-	const want = `  "nodesWithoutKernelLog": [],
+	const want = `  "nodesWithoutLog": [],
   "kernelDropped": [
     {
       "time": "2026-11-25T07:40:05Z",
@@ -851,12 +865,16 @@ func TestJSONDeviceMapperDevices(t *testing.T) {
 }
 
 // The counts of lines that the tool cannot read are rare. JSON has them
-// only when they are not zero. A node without a kernel log has its reason.
+// only when they are not zero. A node without a log has the log sources
+// that it lacks.
 func TestJSONRareCountsAndNodes(t *testing.T) {
 	tl := testTimeline([]event.Event{})
 	tl.LogSources[1].LinesNotParsed = 1
 	tl.LogSources[1].LinesRepeated = 4
-	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{{Node: "node-3", Reason: "no system log"}}
+	tl.NodesWithoutLog = []timeline.NodeWithoutLog{{Node: "node-3", Missing: []timeline.MissingLog{
+		{Source: event.SourceKernel, Reasons: []string{"compressed"}},
+		{Source: event.SourceIM, DataEngine: "v2"},
+	}}}
 
 	const want = `      "events": 0,
       "linesLeftOut": 2,
@@ -870,10 +888,21 @@ func TestJSONRareCountsAndNodes(t *testing.T) {
     "manager",
     "kernel"
   ],
-  "nodesWithoutKernelLog": [
+  "nodesWithoutLog": [
     {
       "node": "node-3",
-      "reason": "no system log"
+      "missing": [
+        {
+          "source": "kernel",
+          "reasons": [
+            "compressed"
+          ]
+        },
+        {
+          "source": "im",
+          "dataEngine": "v2"
+        }
+      ]
     }
   ],
   "kernelDropped": [],

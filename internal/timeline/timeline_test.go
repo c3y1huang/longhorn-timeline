@@ -238,9 +238,104 @@ func TestBuildWithoutSystemLogs(t *testing.T) {
 	if got.KernelDropped == nil || len(got.KernelDropped) != 0 {
 		t.Errorf("KernelDropped = %#v, want an empty list that is not nil", got.KernelDropped)
 	}
-	want := []NodeWithoutLog{{Node: "node-1", Reason: "no system log"}, {Node: "node-2", Reason: "no system log"}}
-	if !slices.Equal(got.NodesWithoutKernelLog, want) {
-		t.Errorf("NodesWithoutKernelLog = %v, want %v", got.NodesWithoutKernelLog, want)
+	// The volume is of the v2 data engine. The bundle has the
+	// longhorn-manager log of both nodes, and no other log.
+	want := []NodeWithoutLog{
+		{Node: "node-1", Missing: []MissingLog{noKernelLog, noV2InstanceManagerLog, noSPDKLog}},
+		{Node: "node-2", Missing: []MissingLog{noKernelLog, noV2InstanceManagerLog, noSPDKLog}},
+	}
+	if !reflect.DeepEqual(got.NodesWithoutLog, want) {
+		t.Errorf("NodesWithoutLog = %v, want %v", got.NodesWithoutLog, want)
+	}
+}
+
+// The logs that a node can lack. See MissingLog.
+var (
+	noManagerLog           = MissingLog{Source: event.SourceManager}
+	noKernelLog            = MissingLog{Source: event.SourceKernel}
+	noV1InstanceManagerLog = MissingLog{Source: event.SourceIM, DataEngine: "v1"}
+	noV2InstanceManagerLog = MissingLog{Source: event.SourceIM, DataEngine: "v2"}
+	noSPDKLog              = MissingLog{Source: event.SourceSPDK}
+)
+
+func TestNodesWithoutLog(t *testing.T) {
+	clusterNodes := []string{"node-2", "node-1", "node-2", ""}
+	read := func(node string) source.LogFile { return source.LogFile{Node: node} }
+	allFiles := []source.LogFile{read("node-1"), read("node-2")}
+	bothEngines := map[instanceManagerOfNode]bool{
+		{"node-1", "v1"}: true, {"node-1", "v2"}: true, {"node-2", "v1"}: true, {"node-2", "v2"}: true,
+	}
+
+	tests := []struct {
+		name             string
+		dataEngine       string
+		managerFiles     []source.LogFile
+		kernelFiles      []source.LogFile
+		instanceManagers map[instanceManagerOfNode]bool
+		spdkFiles        []source.LogFile
+		want             []NodeWithoutLog
+	}{
+		{
+			name:       "every log of every node",
+			dataEngine: "v2", managerFiles: allFiles, kernelFiles: allFiles, instanceManagers: bothEngines, spdkFiles: allFiles,
+			want: []NodeWithoutLog{},
+		},
+		{
+			name:       "a node with no log",
+			dataEngine: "v2", managerFiles: allFiles[:1], kernelFiles: allFiles[:1],
+			instanceManagers: map[instanceManagerOfNode]bool{{"node-1", "v2"}: true}, spdkFiles: allFiles[:1],
+			want: []NodeWithoutLog{{Node: "node-2", Missing: []MissingLog{noManagerLog, noKernelLog, noV2InstanceManagerLog, noSPDKLog}}},
+		},
+		{
+			// A v1 volume does not use spdk_tgt or the v2 instance-manager.
+			name:       "v1 volume",
+			dataEngine: "v1", managerFiles: allFiles, kernelFiles: allFiles,
+			instanceManagers: map[instanceManagerOfNode]bool{{"node-1", "v1"}: true, {"node-2", "v2"}: true},
+			want:             []NodeWithoutLog{{Node: "node-2", Missing: []MissingLog{noV1InstanceManagerLog}}},
+		},
+		{
+			name:         "data engine of the volume not known",
+			managerFiles: allFiles, kernelFiles: allFiles,
+			instanceManagers: map[instanceManagerOfNode]bool{{"node-1", "v1"}: true, {"node-2", "v2"}: true}, spdkFiles: allFiles[1:],
+			want: []NodeWithoutLog{
+				{Node: "node-1", Missing: []MissingLog{noV2InstanceManagerLog, noSPDKLog}},
+				{Node: "node-2", Missing: []MissingLog{noV1InstanceManagerLog}},
+			},
+		},
+		{
+			// The log can be the log of the v2 instance-manager.
+			name:       "instance-manager log with no known data engine",
+			dataEngine: "v2", managerFiles: allFiles, kernelFiles: allFiles,
+			instanceManagers: map[instanceManagerOfNode]bool{{"node-1", ""}: true, {"node-2", "v2"}: true}, spdkFiles: allFiles,
+			want: []NodeWithoutLog{},
+		},
+		{
+			name:       "system logs that the tool skips",
+			dataEngine: "v2", managerFiles: allFiles,
+			kernelFiles: []source.LogFile{
+				{Node: "node-1", Skip: "compressed"}, read("node-1"),
+				{Node: "node-2", Skip: "time format not supported"}, {Node: "node-2", Skip: "compressed"}, {Node: "node-2", Skip: "compressed"},
+			},
+			instanceManagers: bothEngines, spdkFiles: allFiles,
+			want: []NodeWithoutLog{{Node: "node-2", Missing: []MissingLog{
+				{Source: event.SourceKernel, Reasons: []string{"compressed", "time format not supported"}},
+			}}},
+		},
+		{
+			// No pod ran on node-3, but the bundle has a log of it.
+			name:       "node that only a log file names",
+			dataEngine: "v1", managerFiles: allFiles, kernelFiles: append([]source.LogFile{read("node-3")}, allFiles...),
+			instanceManagers: bothEngines,
+			want:             []NodeWithoutLog{{Node: "node-3", Missing: []MissingLog{noManagerLog, noV1InstanceManagerLog}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := nodesWithoutLog(clusterNodes, tt.dataEngine, tt.managerFiles, tt.kernelFiles, tt.instanceManagers, tt.spdkFiles)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("nodesWithoutLog() =\n%+v\nwant\n%+v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -314,12 +409,16 @@ func TestBuildKernelLogs(t *testing.T) {
 		t.Errorf("KernelDropped =\n%+v\nwant\n%+v", got.KernelDropped, wantDropped)
 	}
 
+	// node-3 has a pod and no log file.
 	wantWithout := []NodeWithoutLog{
-		{Node: "node-2", Reason: "system log not read: compressed"},
-		{Node: "node-3", Reason: "no system log"},
+		{Node: "node-1", Missing: []MissingLog{noV2InstanceManagerLog, noSPDKLog}},
+		{Node: "node-2", Missing: []MissingLog{
+			{Source: event.SourceKernel, Reasons: []string{"compressed"}}, noV2InstanceManagerLog, noSPDKLog,
+		}},
+		{Node: "node-3", Missing: []MissingLog{noManagerLog, noKernelLog, noV2InstanceManagerLog, noSPDKLog}},
 	}
-	if !slices.Equal(got.NodesWithoutKernelLog, wantWithout) {
-		t.Errorf("NodesWithoutKernelLog = %v, want %v", got.NodesWithoutKernelLog, wantWithout)
+	if !reflect.DeepEqual(got.NodesWithoutLog, wantWithout) {
+		t.Errorf("NodesWithoutLog = %v, want %v", got.NodesWithoutLog, wantWithout)
 	}
 }
 
@@ -343,9 +442,12 @@ func TestBuildSkippedFileBetweenKernelLogs(t *testing.T) {
 		t.Errorf("kernel logs: %d events, %d not linked, %d skipped; want 1, 1, 1",
 			kernelLogs.Events, *kernelLogs.LinesNotLinked, kernelLogs.Skipped())
 	}
-	wantWithout := []NodeWithoutLog{{Node: "node-2", Reason: "no system log"}}
-	if !slices.Equal(got.NodesWithoutKernelLog, wantWithout) {
-		t.Errorf("NodesWithoutKernelLog = %v, want %v", got.NodesWithoutKernelLog, wantWithout)
+	wantWithout := []NodeWithoutLog{
+		{Node: "node-1", Missing: []MissingLog{noV2InstanceManagerLog, noSPDKLog}},
+		{Node: "node-2", Missing: []MissingLog{noKernelLog, noV2InstanceManagerLog, noSPDKLog}},
+	}
+	if !reflect.DeepEqual(got.NodesWithoutLog, wantWithout) {
+		t.Errorf("NodesWithoutLog = %v, want %v", got.NodesWithoutLog, wantWithout)
 	}
 }
 
@@ -927,9 +1029,9 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.LogSources) != 4 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutKernelLog == nil {
-		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutKernelLog = %#v; want four log sources and lists that are not nil",
-			got.LogSources, got.Events, got.NodesWithoutKernelLog)
+	if len(got.LogSources) != 4 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutLog == nil {
+		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutLog = %#v; want four log sources and lists that are not nil",
+			got.LogSources, got.Events, got.NodesWithoutLog)
 	}
 	for _, logs := range got.LogSources {
 		if logs.Files == nil || len(logs.Files) != 0 {

@@ -138,7 +138,8 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //	                ends first to the node whose log ends last. After that time a log
 //	                says nothing: the program wrote no line, or the log was cut off.
 //
-//	No kernel log:  node-3 (no system log)
+//	No log:   node-2 (kernel: compressed)
+//	          node-3 (manager, kernel, im v2, spdk)
 //
 //	TIME                      NODE    SOURCE   KIND     OBJECT       CHANGE
 //	2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
@@ -166,9 +167,13 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //   - A dash stands for a number that a log source does not have.
 //   - LOGS END has one time if the logs of all nodes end at the same
 //     time, and a dash if the tool read no line with a time. See logsEnd.
-//   - The "No kernel log" lines are left out if the tool read a kernel log
-//     of every node.
-//   - The "Kernel dropped" lines come after the "No kernel log" lines.
+//   - The "No log" lines have the nodes where the tool did not read the
+//     log of a log source, and the names of those sources. "im" has the
+//     data engine of the instance-manager. A source whose files the tool
+//     skips has the reasons, for example "kernel: compressed". See
+//     timeline.MissingLog. The lines are left out if the tool read every
+//     log of every node.
+//   - The "Kernel dropped" lines come after the "No log" lines.
 //     They are left out if the kernel did not say that it dropped lines
 //     about failed I/O or about a filesystem. See kernelDropped.
 //   - The "Started" lines come after the "Kernel dropped" lines. They
@@ -238,12 +243,12 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	}
 
 	notes := "\n" + logSourceNotes
-	for i, node := range t.NodesWithoutKernelLog {
-		label := "\nNo kernel log:"
+	for i, node := range t.NodesWithoutLog {
+		label := "\nNo log: "
 		if i > 0 {
-			label = "              "
+			label = "        "
 		}
-		notes += fmt.Sprintf("%s  %s (%s)\n", label, node.Node, node.Reason)
+		notes += fmt.Sprintf("%s  %s (%s)\n", label, node.Node, missingLogs(node.Missing))
 	}
 	notes += kernelDropped(t.KernelDropped)
 	notes += started(t.Starts)
@@ -402,9 +407,9 @@ func kernelDropped(records []timeline.KernelDropped) string {
 //
 // A line has the node, what started, and the time:
 //
-//	Started:        node-1  kernel  2026-11-25T07:10:00.000Z
-//	                node-1  spdk    2026-11-25T07:10:10.250Z
-//	                node-1  im v2   2026-11-25T07:10:11.500Z
+//	Started:  node-1  kernel  2026-11-25T07:10:00.000Z
+//	          node-1  spdk    2026-11-25T07:10:10.250Z
+//	          node-1  im v2   2026-11-25T07:10:11.500Z
 //
 // "kernel" is a boot of the node. "im" is a start of an instance-manager
 // process, with its data engine if it is known. "spdk" is a start of an
@@ -420,9 +425,9 @@ func started(starts []timeline.Start) string {
 	var text strings.Builder
 	table := tabwriter.NewWriter(&text, 0, 0, 2, ' ', 0)
 	for i, s := range starts {
-		// The label is as wide as "No kernel log:", so that the nodes
-		// are below each other.
-		label := "Started:      "
+		// The label is as wide as "No log: ", so that the nodes are
+		// below each other.
+		label := "Started:"
 		if i > 0 {
 			label = ""
 		}
@@ -435,6 +440,25 @@ func started(starts []timeline.Start) string {
 	// A strings.Builder does not return write errors.
 	_ = table.Flush()
 	return "\n" + text.String()
+}
+
+// missingLogs returns the logs that the tool did not read for a node, as
+// one text, for example "manager, kernel: compressed, im v2, spdk".
+//
+// Two reasons of one source have "and" between them, because a comma is
+// between two sources.
+func missingLogs(missing []timeline.MissingLog) string {
+	names := make([]string, len(missing))
+	for i, m := range missing {
+		names[i] = string(m.Source)
+		if m.DataEngine != "" {
+			names[i] += " " + m.DataEngine
+		}
+		if len(m.Reasons) > 0 {
+			names[i] += ": " + strings.Join(m.Reasons, " and ")
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // objectCounts says how many engines, engine frontends, and replicas the
@@ -532,7 +556,7 @@ func quoteIfNeeded(value string) string {
 //	    {"source": "spdk", "files": [...], "events": 0, "linesLeftOut": 31}
 //	  ],
 //	  "shownSources": ["manager", "kernel", "im", "spdk"],
-//	  "nodesWithoutKernelLog": [{"node": "node-3", "reason": "no system log"}],
+//	  "nodesWithoutLog": [{"node": "node-3", "missing": [{"source": "kernel"}, {"source": "im", "dataEngine": "v2"}]}],
 //	  "kernelDropped": [
 //	    {"time": "2026-11-25T07:40:05Z", "node": "node-2", "name": "blk_print_req_error", "lines": "I/O error", "count": 12, ...}
 //	  ],

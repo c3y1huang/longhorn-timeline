@@ -36,7 +36,7 @@ limit.
 | spdk_tgt lines in a pod log. The tool reads only `spdk_tgt.log` of each node. | A node without that file has no spdk events. | Read the pod log of the instance-manager, and cut off the time that the container runtime writes in front of each line. |
 | Old spdk_tgt files, `spdk_tgt.log.1` and `.2`. | The tool reads them, but no bundle has one, so this was never run on real data. | A bundle that has one. |
 | Volumes of the v1 data engine. Their instance-manager has no node file, so its pod log is the only source. | The pod log is gone when the pod is deleted. The tool was never run on a v1 volume. | A bundle with a v1 volume. |
-| Compressed system log files. | The tool skips them. The node is listed under "No kernel log" if it has no other file. | Read compressed files. |
+| Compressed system log files. | The tool skips them. The node is listed under "No log" if it has no other file. | Read compressed files. |
 | Kernel lines of the form "message repeated N times". | The message inside is not read. The JSON output counts these lines. | Read the message, and add N events. |
 | Lines that give a reason and name no object, such as "Failed to restore delta block backup". | The event of the failure has no reason. See list 2 for a failure with no reason line at all. | Link the line to the event before or after it in the same file. |
 | The URL of a backup names the volume that the backup was made from. | The LEFT OUT count of that volume includes restore lines of other volumes. | Do not look for a volume name inside a backup URL. |

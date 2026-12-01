@@ -65,10 +65,11 @@ type Timeline struct {
 	// is all of Sources unless ShowOnly removed the events of some.
 	ShownSources []event.Source `json:"shownSources"`
 
-	// NodesWithoutKernelLog lists the nodes whose kernel log the tool did
-	// not read. The timeline has no kernel events from these nodes,
-	// whatever happened on them.
-	NodesWithoutKernelLog []NodeWithoutLog `json:"nodesWithoutKernelLog"`
+	// NodesWithoutLog lists the nodes where the tool did not read the
+	// log of one or more log sources, and says which ones. The timeline
+	// has no events of those sources from these nodes, whatever happened
+	// on them.
+	NodesWithoutLog []NodeWithoutLog `json:"nodesWithoutLog"`
 
 	// KernelDropped lists the times when the kernel said that it did not
 	// write some lines about failed I/O or about a filesystem. The events
@@ -304,21 +305,48 @@ type LogSource struct {
 	LinesRepeated int `json:"linesRepeated,omitempty"`
 }
 
-// NodeWithoutLog is a node whose kernel log the tool did not read.
+// NodeWithoutLog is a node where the tool did not read the log of one or
+// more log sources.
 type NodeWithoutLog struct {
 	Node string `json:"node"`
 
-	// Reason is one of these:
-	//   - "no system log": the bundle has no system log file of the node.
-	//   - "system log not read: " and the reasons why the tool skips the
-	//     files, for example "system log not read: compressed".
-	Reason string `json:"reason"`
+	// Missing has the logs that the tool did not read, in the order of
+	// Sources. It has one entry or more.
+	Missing []MissingLog `json:"missing"`
 }
 
-const (
-	noSystemLog      = "no system log"
-	systemLogNotRead = "system log not read: "
-)
+// MissingLog is the log of one log source that the tool did not read for
+// a node.
+//
+// The tool looks for these logs on each node:
+//   - manager: the log of a longhorn-manager pod.
+//   - kernel: a system log.
+//   - im: the log of the instance-manager of the data engine of the
+//     volume. A node has one instance-manager for each data engine.
+//   - spdk: the spdk_tgt log, only for a volume of the v2 data engine.
+//
+// If the data engine of the volume is not known, the tool looks for the
+// instance-manager of each data engine, and for the spdk_tgt log. So an
+// entry can be about a log that the cluster never had: a cluster that
+// uses only one data engine has no instance-manager of the other one.
+//
+// A pod log whose node is not known counts for no node. So a node can be
+// in the list when the bundle has its log.
+type MissingLog struct {
+	Source event.Source `json:"source"`
+
+	// DataEngine is the data engine of the instance-manager, v1 or v2.
+	// Only an entry of the source im has it.
+	DataEngine string `json:"dataEngine,omitempty"`
+
+	// Reasons says why the tool skips the files, for example
+	// "compressed". It is empty if the bundle has no file of this log
+	// for the node.
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// dataEngines are the data engines of Longhorn.
+var dataEngines = []string{"v1", spdk.DataEngine}
 
 // Sources lists the log sources that Build reads, in the order of
 // Timeline.LogSources.
@@ -373,16 +401,20 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if v.NotInYAML && !mentioned(logSources) {
 		return nil, notInBundle(b, volumeName)
 	}
-	withoutKernelLog, err := nodesWithoutKernelLog(b, kernelLogs.Files)
+	// The nodes of the cluster are the nodes that the pods in pods.yaml
+	// ran on.
+	podNodes, err := resolve.PodNodes(b)
 	if err != nil {
 		return nil, err
 	}
+	withoutLog := nodesWithoutLog(slices.Collect(maps.Values(podNodes)), v.DataEngine,
+		managerLogs.Files, kernelLogs.Files, instanceManager.read, spdkLogs.Files)
 
 	// The check needs the kernel events in the order of the files and
 	// lines, so it comes before the sort.
 	devices := []DeviceMapperDevice{}
 	for _, d := range instanceManager.volumeDevices {
-		check := checkSubsystem(d, v.Name, kernelEvents, hasKernelLog(kernelLogs.Files, d.Node))
+		check := checkSubsystem(d, v.Name, kernelEvents, hasLog(kernelLogs.Files, d.Node))
 		devices = append(devices, endAtBoot(volumeDevice(d, check), boots))
 	}
 
@@ -399,17 +431,17 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	})
 
 	return &Timeline{
-		Volume:                v.Name,
-		DataEngine:            v.DataEngine,
-		VolumeNotInYAML:       v.NotInYAML,
-		Objects:               v.Objects,
-		DeviceMapperDevices:   devices,
-		LogSources:            logSources,
-		ShownSources:          slices.Clone(Sources),
-		NodesWithoutKernelLog: withoutKernelLog,
-		KernelDropped:         kernelDropped,
-		Starts:                starts,
-		Events:                events,
+		Volume:              v.Name,
+		DataEngine:          v.DataEngine,
+		VolumeNotInYAML:     v.NotInYAML,
+		Objects:             v.Objects,
+		DeviceMapperDevices: devices,
+		LogSources:          logSources,
+		ShownSources:        slices.Clone(Sources),
+		NodesWithoutLog:     withoutLog,
+		KernelDropped:       kernelDropped,
+		Starts:              starts,
+		Events:              events,
 	}, nil
 }
 
@@ -450,7 +482,7 @@ func notInBundle(b *bundle.Bundle, volumeName string) error {
 //
 // It sets ShownSources to the given sources, in the order of Sources and
 // without duplicates. LogSources, DeviceMapperDevices,
-// NodesWithoutKernelLog, KernelDropped, and Starts do not change: they
+// NodesWithoutLog, KernelDropped, and Starts do not change: they
 // still say what the tool read, including the number of events that are
 // now hidden.
 func (t *Timeline) ShowOnly(sources []event.Source) {
@@ -538,7 +570,15 @@ type instanceManagerLogs struct {
 	// starts are the starts of the instance-managers, in the order of
 	// the files and lines. See Start.
 	starts []Start
+
+	// read has the instance-managers whose log the tool read. An
+	// instance-manager whose node is not known is not in it.
+	read map[instanceManagerOfNode]bool
 }
+
+// instanceManagerOfNode names one instance-manager. A node has one for
+// each data engine. dataEngine is empty if it is not known.
+type instanceManagerOfNode struct{ node, dataEngine string }
 
 // readInstanceManagerLogs reads the instance-manager logs. It returns the
 // events of the volume, the device-mapper devices that the
@@ -561,6 +601,7 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 	result := instanceManagerLogs{
 		logs:          LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}},
 		devicesByNode: map[string][]kernel.DeviceMapperDevice{},
+		read:          map[instanceManagerOfNode]bool{},
 	}
 	logs := &result.logs
 	files, err := instancemanager.LogFiles(b)
@@ -588,6 +629,9 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node, Skip: file.Skip})
 		if file.Skip != "" {
 			continue
+		}
+		if file.Node != "" {
+			result.read[instanceManagerOfNode{file.Node, file.DataEngine}] = true
 		}
 
 		// The tracker follows the devices of one instance-manager. A node
@@ -836,10 +880,10 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 	return logs, events, starts, nil
 }
 
-// hasKernelLog reports whether the tool read a system log file of the
-// node. kernelFiles are the system log files in the bundle.
-func hasKernelLog(kernelFiles []source.LogFile, node string) bool {
-	for _, f := range kernelFiles {
+// hasLog reports whether the tool read a log file of the node. files are
+// the log files of one log source in the bundle.
+func hasLog(files []source.LogFile, node string) bool {
+	for _, f := range files {
 		if f.Node == node && f.Skip == "" {
 			return true
 		}
@@ -847,50 +891,71 @@ func hasKernelLog(kernelFiles []source.LogFile, node string) bool {
 	return false
 }
 
-// nodesWithoutKernelLog returns the nodes whose kernel log the tool did not
-// read, in the order of their names. kernelFiles are the system log files
-// in the bundle.
+// nodesWithoutLog returns the nodes where the tool did not read the log of
+// one or more log sources, in the order of their names. See MissingLog
+// for the logs that it looks for.
 //
-// The nodes of the cluster are the nodes that the pods in pods.yaml ran on.
-func nodesWithoutKernelLog(b *bundle.Bundle, kernelFiles []source.LogFile) ([]NodeWithoutLog, error) {
-	podNodes, err := resolve.PodNodes(b)
-	if err != nil {
-		return nil, err
-	}
-
-	// skips has the reasons why the tool skips the files of a node. A node
-	// with a file that the tool reads is in hasLog.
-	hasLog := map[string]bool{}
-	skips := map[string][]string{}
-	for _, file := range kernelFiles {
-		if file.Skip == "" {
-			hasLog[file.Node] = true
-		} else if !slices.Contains(skips[file.Node], file.Skip) {
-			skips[file.Node] = append(skips[file.Node], file.Skip)
-		}
-	}
-
+// clusterNodes are the nodes of the cluster, in any order and with
+// duplicates. A node that only a log file names is a node too.
+// dataEngine is the data engine of the volume, or empty if it is not
+// known. The files are the log files in the bundle, and instanceManagers
+// has the instance-managers whose log the tool read.
+func nodesWithoutLog(clusterNodes []string, dataEngine string, managerFiles, kernelFiles []source.LogFile, instanceManagers map[instanceManagerOfNode]bool, spdkFiles []source.LogFile) []NodeWithoutLog {
 	nodes := map[string]bool{}
-	for _, node := range podNodes {
-		if node != "" {
-			nodes[node] = true
-		}
-	}
-	for node := range skips {
+	for _, node := range clusterNodes {
 		nodes[node] = true
 	}
+	for _, files := range [][]source.LogFile{managerFiles, kernelFiles, spdkFiles} {
+		for _, file := range files {
+			nodes[file.Node] = true
+		}
+	}
+	for im := range instanceManagers {
+		nodes[im.node] = true
+	}
+	delete(nodes, "") // a pod that ran on no node, or a pod log whose node is not known
+
+	// kernelSkips has the reasons why the tool skips the system log files
+	// of a node.
+	kernelSkips := map[string][]string{}
+	for _, file := range kernelFiles {
+		if file.Skip != "" && !slices.Contains(kernelSkips[file.Node], file.Skip) {
+			kernelSkips[file.Node] = append(kernelSkips[file.Node], file.Skip)
+		}
+	}
+
+	// A volume whose data engine is not known can be on the
+	// instance-manager of any data engine, and can use spdk_tgt. A log
+	// that is missing and not named is worse than a name too many.
+	instanceManagerEngines := []string{dataEngine}
+	if dataEngine == "" {
+		instanceManagerEngines = dataEngines
+	}
+	usesSPDK := dataEngine == "" || dataEngine == spdk.DataEngine
 
 	without := []NodeWithoutLog{}
 	for _, node := range slices.Sorted(maps.Keys(nodes)) {
-		switch {
-		case hasLog[node]:
-			// The tool read a system log of this node.
-		case len(skips[node]) > 0:
-			slices.Sort(skips[node])
-			without = append(without, NodeWithoutLog{Node: node, Reason: systemLogNotRead + strings.Join(skips[node], ", ")})
-		default:
-			without = append(without, NodeWithoutLog{Node: node, Reason: noSystemLog})
+		var missing []MissingLog
+		if !hasLog(managerFiles, node) {
+			missing = append(missing, MissingLog{Source: event.SourceManager})
+		}
+		if !hasLog(kernelFiles, node) {
+			slices.Sort(kernelSkips[node])
+			missing = append(missing, MissingLog{Source: event.SourceKernel, Reasons: kernelSkips[node]})
+		}
+		for _, engine := range instanceManagerEngines {
+			// A log whose data engine is not known can be the log of
+			// this instance-manager.
+			if !instanceManagers[instanceManagerOfNode{node, engine}] && !instanceManagers[instanceManagerOfNode{node, ""}] {
+				missing = append(missing, MissingLog{Source: event.SourceIM, DataEngine: engine})
+			}
+		}
+		if usesSPDK && !hasLog(spdkFiles, node) {
+			missing = append(missing, MissingLog{Source: event.SourceSPDK})
+		}
+		if len(missing) > 0 {
+			without = append(without, NodeWithoutLog{Node: node, Missing: missing})
 		}
 	}
-	return without, nil
+	return without
 }
