@@ -137,6 +137,33 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //     mode is in the log field "error".
 //   - "Dst replica ... is not RW (mode=...), marking it ERR for
 //     linked-clone". The line does not have the old mode.
+//
+// # Rebuild of a replica
+//
+// The engine rebuilds a replica with the data of a healthy replica, and
+// writes a line at the start and at the end:
+//
+//	msg="Engine started to rebuild replica vol-1-r-bbb from healthy replica vol-1-r-aaa with fastSync true" engineName=vol-1-e-0
+//	msg="Engine finished rebuilding replica vol-1-r-bbb from healthy replica vol-1-r-aaa" engineName=vol-1-e-0
+//	msg="Engine failed to finish rebuilding replica vol-1-r-bbb from healthy replica vol-1-r-aaa (dstErr=...)" engineName=vol-1-e-0
+//
+// The event is an event of the replica that is rebuilt, with the type
+// "rebuild". The field "healthyReplica" is the replica that the data
+// comes from. For "failed", the field "error" is the dstErr of the
+// message.
+//
+// Some things to know about these lines:
+//   - A rebuild can be "failed" with no "started" before it. The engine
+//     writes "started" after the setup of the rebuild, and a rebuild whose
+//     setup fails goes to the end without it.
+//   - The mode event is written first: "mode: WO -> RW" is a few
+//     milliseconds before "rebuild: completed".
+//   - The engine has one more line for the end: "Engine finished
+//     rebuilding RPC cleanup for replica ... but replica mode is ERR due
+//     to concurrent downgrade during unlocked phase". It is not in the
+//     list. No bundle seen so far has it.
+//
+// The three patterns are tested against real logs.
 var patterns = []pattern{
 	{
 		message:   regexp.MustCompile(`^Starting a new full restore for backup (?P<url>\S+)$`),
@@ -197,6 +224,22 @@ var patterns = []pattern{
 	modePattern(`^Engine failed to get backend (?P<object>\S+) with address \S*, mark the mode from (?P<from>\S*) to (?P<to>ERR)$`),
 	// The replica is the third name, after a backing image and a disk.
 	modePattern(`^Failed to get backing image \S* with disk UUID \S* from replica (?P<object>\S+) head parent \S*, will mark the mode from (?P<from>\S*) to (?P<to>ERR) and continue info update for other replicas$`),
+
+	{
+		message:   regexp.MustCompile(`^Engine started to rebuild replica (?P<object>\S+) from healthy replica (?P<healthyReplica>\S+) with fastSync (?P<fastSync>\S+)$`),
+		eventType: event.TypeRebuild,
+		to:        "started",
+	},
+	{
+		message:   regexp.MustCompile(`^Engine finished rebuilding replica (?P<object>\S+) from healthy replica (?P<healthyReplica>\S+)$`),
+		eventType: event.TypeRebuild,
+		to:        "completed",
+	},
+	{
+		message:   regexp.MustCompile(`^Engine failed to finish rebuilding replica (?P<object>\S+) from healthy replica (?P<healthyReplica>\S+) \(dstErr=(?P<error>.*)\)$`),
+		eventType: event.TypeRebuild,
+		to:        "failed",
+	},
 }
 
 // modePattern returns the pattern for a message that changes the mode of a

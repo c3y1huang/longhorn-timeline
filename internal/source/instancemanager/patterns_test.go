@@ -416,6 +416,85 @@ func TestMatchModeNoEvent(t *testing.T) {
 	}
 }
 
+// The lines are from a support bundle of Longhorn v1.14.0-dev, with
+// shorter names and a shorter error.
+func TestMatchRebuild(t *testing.T) {
+	tests := []struct {
+		name       string
+		line       string
+		wantFields map[string]string
+	}{
+		{
+			name:       "started",
+			line:       modeLine("vol-1-e-0", "info", "Engine started to rebuild replica vol-1-r-bbb from healthy replica vol-1-r-aaa with fastSync true", ""),
+			wantFields: map[string]string{"to": "started", "healthyReplica": "vol-1-r-aaa", "fastSync": "true"},
+		},
+		{
+			name:       "completed",
+			line:       modeLine("vol-1-e-0", "info", "Engine finished rebuilding replica vol-1-r-bbb from healthy replica vol-1-r-aaa", ""),
+			wantFields: map[string]string{"to": "completed", "healthyReplica": "vol-1-r-aaa"},
+		},
+		{
+			// The error is in the message, and it has quotes in it.
+			name: "failed",
+			line: modeLine("vol-1-e-0", "error", `Engine failed to finish rebuilding replica vol-1-r-bbb from healthy replica vol-1-r-aaa (dstErr=failed to finish replica rebuilding dst vol-1-r-bbb: rpc error: desc = \"connect: no route to host\")`, ""),
+			wantFields: map[string]string{
+				"to":             "failed",
+				"healthyReplica": "vol-1-r-aaa",
+				"error":          `failed to finish replica rebuilding dst vol-1-r-bbb: rpc error: desc = "connect: no route to host"`,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			got, ok := Match(entry, vol1())
+			if !ok {
+				t.Fatalf("Match(%q) = false, want an event", tt.line)
+			}
+			// The event is an event of the replica that is rebuilt, and
+			// not of the healthy replica.
+			if got.Kind != event.KindReplica || got.Object != "vol-1-r-bbb" || !maps.Equal(got.Fields, tt.wantFields) {
+				t.Errorf("event = %s %s with fields %v, want replica vol-1-r-bbb with fields %v",
+					got.Kind, got.Object, got.Fields, tt.wantFields)
+			}
+			if !got.Time.Equal(entry.Time) || got.Source != event.SourceIM || got.Type != event.TypeRebuild || got.InferredFields != nil {
+				t.Errorf("event = %+v, want the time of the line, source im, type rebuild, and no inferred fields", got)
+			}
+		})
+	}
+}
+
+func TestMatchRebuildNoEvent(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+	}{
+		{"replica of another volume", modeLine("vol-1-e-0", "info", "Engine started to rebuild replica vol-2-r-bbb from healthy replica vol-1-r-aaa with fastSync true", "")},
+		{"engine of another volume", modeLine("vol-2-e-0", "info", "Engine started to rebuild replica vol-1-r-bbb from healthy replica vol-1-r-aaa with fastSync true", "")},
+
+		// The engine writes this line when the replica went to ERR
+		// during the end of the rebuild. It is not in the list.
+		{"finished with the replica in ERR", modeLine("vol-1-e-0", "warning", "Engine finished rebuilding RPC cleanup for replica vol-1-r-bbb from healthy replica vol-1-r-aaa, but replica mode is ERR due to concurrent downgrade during unlocked phase", "")},
+
+		{"step of a rebuild", modeLine("vol-1-e-0", "info", "Engine shallow copied all snapshots from rebuilding src replica vol-1-r-aaa to rebuilding dst replica vol-1-r-bbb", "")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			if e, ok := Match(entry, vol1()); ok {
+				t.Errorf("Match(%q) = %+v, want no event", tt.line, e)
+			}
+		})
+	}
+}
+
 // modeFormats are the format strings of the lines in engine.go of
 // longhorn-spdk-engine, v1.14.0-dev, that give a change of the mode of a
 // replica in the message of a log line. If the engine changes one of them,
