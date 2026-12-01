@@ -375,6 +375,11 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 	)
 	dm0Mounted := mountedLine("07:24:48", "dm-0")
 
+	// The lines of the instance-manager that are events of vol-1.
+	dm0Created := creatingDeviceNode("07:24:40", "vol-1", "254:0")
+	dm0Removing := imLine("07:30:00", "Removing linear dm device", " name=vol-1")
+	dm3Created := creatingDeviceNode("07:20:00", "vol-1", "254:3")
+
 	files := testFiles()
 	files[podsFile] += imPodYAML("instance-manager-v1aaa", "node-1", "v1") +
 		imPodYAML("instance-manager-v2aaa", "node-1", "v2") +
@@ -383,11 +388,11 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 		// The two lines that start the device of vol-1 are in two files.
 		"logs/instance-manager-v2.log.1": lines(creatingDMDevice("07:24:39", "vol-1")),
 		"logs/instance-manager-v2.log": lines(
-			creatingDeviceNode("07:24:39", "vol-1", "254:0"),
+			dm0Created,
 			creatingDMDevice("07:25:17", "res-vol-1"),
 			creatingDeviceNode("07:25:17", "res-vol-1", "254:1"),
 			imLine("07:25:18", "Start watching instances", ""),
-			imLine("07:30:00", "Removing linear dm device", " name=vol-1"),
+			dm0Removing,
 		),
 		"logs/messages": lines(
 			kernelConnect, // nvme1 is connected to vol-1, before the device of vol-1 is created
@@ -404,29 +409,42 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 	files[v2PodLog] = lines("2026-11-25T07:24:39.000000000Z " + creatingDMDevice("07:24:39", "vol-1"))
 
 	// The pod is not in pods.yaml, so its node is not known. Its log says
-	// that dm-2 is a device of vol-1, on some node.
+	// that dm-2 is a device of vol-1, on some node. Its lines are not
+	// events.
 	files[gonePodLog] = lines(creatingDMDevice("07:20:00", "vol-1"), creatingDeviceNode("07:20:00", "vol-1", "254:2"))
 
 	// On node-2, dm-3 is a device of vol-1. That says nothing about dm-3
 	// on node-1.
-	files[node2PodLog] = lines(creatingDMDevice("07:20:00", "vol-1"), creatingDeviceNode("07:20:00", "vol-1", "254:3"))
+	files[node2PodLog] = lines(creatingDMDevice("07:20:00", "vol-1"), dm3Created)
 
 	got, err := Build(openBundle(t, files), "vol-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// The events of the instance-manager are between the other events, in
+	// time order. The lines about the device of res-vol-1 are not events
+	// of vol-1.
 	want := []row{
+		{"dm-3", "node-2", node2PodLog, 2, dm3Created},
 		{"nvme1", "node-1", messages, 1, kernelConnect},
 		{"vol-1", "node-1", logA, 1, ownerLine},
 		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
 		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+		{"dm-0", "node-1", nodeFile, 1, dm0Created},
 		{"dm-0", "node-1", messages, 2, dm0Mounted},
+		{"dm-0", "node-1", nodeFile, 5, dm0Removing},
 	}
 	if !slices.Equal(rows(got.Events), want) {
 		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
 	}
-	mounted := got.Events[4]
+	created := got.Events[5]
+	if created.Source != event.SourceIM || created.Kind != event.KindBlockDevice || created.Fields["to"] != "created" ||
+		created.Fields["target"] != "vol-1" || created.Fields["controller"] != "nvme1" || created.Fields["namespace"] != "nvme1n1" ||
+		!slices.Equal(created.InferredFields, []string{"controller", "namespace"}) {
+		t.Errorf("event = %+v, want an im event \"created\" of a block device of vol-1 with the inferred controller nvme1 and namespace nvme1n1", created)
+	}
+	mounted := got.Events[6]
 	if mounted.Source != event.SourceKernel || mounted.Kind != event.KindFilesystem || mounted.Fields["to"] != "mounted" ||
 		mounted.Fields["target"] != "vol-1" || !slices.Equal(mounted.InferredFields, []string{"target"}) {
 		t.Errorf("event = %+v, want a kernel event \"mounted\" of a filesystem with the inferred target vol-1", mounted)
@@ -453,9 +471,10 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 	}
 	// Seven lines mention vol-1 in the files that the tool reads: two in
 	// the log of the pod that is gone, three in the node files, and two on
-	// node-2. The lines about res-vol-1 do not count.
-	if imLogs.Events != 0 || imLogs.LinesLeftOut != 7 || imLogs.LinesNotLinked != nil || imLogs.LinesFromOtherPrograms != nil {
-		t.Errorf("im logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 0, 7, nil, and nil",
+	// node-2. Three of them are events, and the other four are left out.
+	// The lines about res-vol-1 do not count.
+	if imLogs.Events != 3 || imLogs.LinesLeftOut != 4 || imLogs.LinesNotLinked != nil || imLogs.LinesFromOtherPrograms != nil {
+		t.Errorf("im logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 3, 4, nil, and nil",
 			imLogs.Events, imLogs.LinesLeftOut, imLogs.LinesNotLinked, imLogs.LinesFromOtherPrograms)
 	}
 

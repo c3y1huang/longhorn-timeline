@@ -155,8 +155,9 @@ type LogSource struct {
 	// "About the volume" depends on the kind of log:
 	//   - manager: the line has the name of the volume or of one of its
 	//     objects.
-	//   - im: the same as for manager. No line of an instance-manager log
-	//     is an event yet, so this is every line that has such a name.
+	//   - im: the same as for manager. Only the lines about a
+	//     device-mapper device of the volume are events so far, so this
+	//     number is high.
 	//   - kernel: the line is about an NVMe device of the volume. The
 	//     lines of other programs in the system log are not part of this
 	//     number. See LinesFromOtherPrograms.
@@ -214,8 +215,8 @@ const (
 // Sources lists the log sources that Build reads, in the order of
 // Timeline.LogSources.
 //
-// The instance-manager logs have no events yet. Build reads them to find
-// out which volume a device-mapper device in the kernel log belongs to.
+// Build also reads the instance-manager logs to find out which volume a
+// device-mapper device in the kernel log belongs to.
 var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.SourceIM}
 
 // Build reads the bundle and returns the timeline of one volume.
@@ -244,11 +245,11 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	instanceManagerLogs, volumeDevices, deviceMapperDevices, err := readInstanceManagerLogs(b, v)
+	instanceManager, err := readInstanceManagerLogs(b, v)
 	if err != nil {
 		return nil, err
 	}
-	kernelLogs, kernelEvents, kernelDropped, err := readKernelLogs(b, v, deviceMapperDevices)
+	kernelLogs, kernelEvents, kernelDropped, err := readKernelLogs(b, v, instanceManager.devicesByNode)
 	if err != nil {
 		return nil, err
 	}
@@ -260,13 +261,13 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	// The check needs the kernel events in the order of the files and
 	// lines, so it comes before the sort.
 	devices := []DeviceMapperDevice{}
-	for _, d := range volumeDevices {
+	for _, d := range instanceManager.volumeDevices {
 		check := checkSubsystem(d, v.Name, kernelEvents, hasKernelLog(kernelLogs.Files, d.Node))
 		devices = append(devices, volumeDevice(d, check))
 	}
 
-	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents))
-	events = append(append(events, managerEvents...), kernelEvents...)
+	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events))
+	events = append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...)
 	event.Sort(events)
 
 	return &Timeline{
@@ -274,7 +275,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		DataEngine:            v.DataEngine,
 		Objects:               v.Objects,
 		DeviceMapperDevices:   devices,
-		LogSources:            []LogSource{managerLogs, kernelLogs, instanceManagerLogs},
+		LogSources:            []LogSource{managerLogs, kernelLogs, instanceManager.logs},
 		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
 		KernelDropped:         kernelDropped,
@@ -343,27 +344,45 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 	return logs, events, nil
 }
 
+// instanceManagerLogs is what readInstanceManagerLogs found.
+type instanceManagerLogs struct {
+	logs LogSource
+
+	// events are the events of the volume, in the order of the files and
+	// lines.
+	events []event.Event
+
+	// volumeDevices are the device-mapper devices of the volume, in the
+	// order of the files and lines. See volumeDevice.
+	volumeDevices []instancemanager.DMDevice
+
+	// devicesByNode has the device-mapper devices of all volumes, for the
+	// kernel.Tracker of each node.
+	devicesByNode map[string][]kernel.DeviceMapperDevice
+}
+
 // readInstanceManagerLogs reads the instance-manager logs. It returns the
-// device-mapper devices that the instance-managers created, in the order
-// of the files and lines:
-//   - The devices of the volume. See volumeDevice.
-//   - The devices of all volumes by node, for the Tracker of each node.
+// events of the volume, and the device-mapper devices that the
+// instance-managers created.
 //
-// No line of an instance-manager log is an event yet. So every line that
-// mentions the volume is a line left out.
+// Only the lines about a device-mapper device of the volume are events so
+// far. See instancemanager.DMTracker. Every other line that mentions the
+// volume is a line left out.
 //
-// A pod log whose node is not known gives no device-mapper devices,
-// because the device names of a node mean nothing on another node. Its
-// lines still count as lines left out.
-func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []instancemanager.DMDevice, map[string][]kernel.DeviceMapperDevice, error) {
-	logs := LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}}
+// A pod log whose node is not known gives no device-mapper devices and no
+// events, because the device names of a node mean nothing on another
+// node. Its lines still count as lines left out.
+func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManagerLogs, error) {
+	result := instanceManagerLogs{
+		logs:          LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}},
+		devicesByNode: map[string][]kernel.DeviceMapperDevice{},
+	}
+	logs := &result.logs
 	files, err := instancemanager.LogFiles(b)
 	if err != nil {
-		return logs, nil, nil, err
+		return result, err
 	}
 
-	var volumeDevices []instancemanager.DMDevice
-	devicesByNode := map[string][]kernel.DeviceMapperDevice{}
 	var tracker *instancemanager.DMTracker
 	var tracked instancemanager.LogFile // a file of the instance-manager that tracker follows
 	collect := func() {
@@ -371,11 +390,11 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []
 			return
 		}
 		for _, d := range tracker.Devices() {
-			devicesByNode[d.Node] = append(devicesByNode[d.Node], kernel.DeviceMapperDevice{
+			result.devicesByNode[d.Node] = append(result.devicesByNode[d.Node], kernel.DeviceMapperDevice{
 				Device: d.Device, Name: d.Name, From: d.Start.Time, To: d.End.Time,
 			})
 			if d.Name == v.Name {
-				volumeDevices = append(volumeDevices, d)
+				result.volumeDevices = append(result.volumeDevices, d)
 			}
 		}
 	}
@@ -400,7 +419,15 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			if tracker != nil {
 				if entry, parsed := instancemanager.Parse(line.Text); parsed {
-					tracker.Add(entry, line.File, line.Number)
+					// The tracker must see the lines of all volumes. It
+					// returns an event for a device of any volume.
+					e, ok := tracker.Add(entry, line.File, line.Number)
+					if ok && e.Fields["target"] == v.Name {
+						// Add does not know where the line came from.
+						e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
+						result.events = append(result.events, e)
+						return nil
+					}
 				}
 			}
 			if v.MentionedIn(line.Text) {
@@ -409,11 +436,12 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []
 			return nil
 		})
 		if err != nil {
-			return logs, nil, nil, err
+			return result, err
 		}
 	}
 	collect()
-	return logs, volumeDevices, devicesByNode, nil
+	logs.Events = len(result.events)
+	return result, nil
 }
 
 // volumeDevice returns a device-mapper device of the volume in the form of

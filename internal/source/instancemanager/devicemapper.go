@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/logline"
 )
 
@@ -31,7 +32,8 @@ type DMDevice struct {
 	Name string
 
 	// Start is the line where the instance-manager began to create the
-	// device.
+	// device. The event "created" of the device is from a later line,
+	// the one that has the number of the device. See DMTracker.Add.
 	Start LogPosition
 
 	// End is the line that ended the time of the device: the line where
@@ -62,6 +64,8 @@ const (
 	skippingDMDeviceUblk = "Skipping creating linear dm device for ublk initiator"
 	removingDMDevice     = "Removing linear dm device"
 	dmDeviceStillBusy    = "Linear dm device is still busy, the stop left it in place"
+	suspendingDMDevice   = "Suspending linear dm device"
+	resumingDMDevice     = "Resuming linear dm device"
 )
 
 // creatingDeviceNode matches the message that the instance-manager writes
@@ -151,14 +155,40 @@ func (t *DMTracker) Devices() []DMDevice {
 //
 // A restart of the instance-manager changes nothing: the device stays in
 // the kernel.
-func (t *DMTracker) Add(entry logline.Entry, file string, line int) {
+//
+// Add returns an event if the line reports a change of a device that the
+// DMTracker knows. The object of the event is the device, for example
+// dm-0. The event has these fields:
+//   - "to": "created", "suspending", "resuming", "removing", or "still
+//     busy". The instance-manager writes the lines for "suspending",
+//     "resuming", and "removing" before it acts, so the event says that
+//     it began, and not that it is done.
+//   - "target": the name of the device, which is the name of the volume.
+//   - "controller" and "namespace", in a "created" event only: the NVMe
+//     controller and the NVMe block device under the device. They are in
+//     InferredFields, because they are from the first of the two lines
+//     that start a device, and the event is the second one.
+//   - "error", in a "still busy" event only.
+//
+// The "created" event is the line with the number, and DMDevice.Start is
+// the line before it. The second line can be seconds after the first one,
+// when the instance-manager has to wait for the device.
+//
+// Only the line with the number names the device. For the other lines, Add
+// takes the device from the name on the line. It returns no event if it
+// knows no device with that name, for example when the log starts after
+// the device was created.
+//
+// Add does not know which node the log is from. The caller must set the
+// node, file, line number, and raw text of the event.
+func (t *DMTracker) Add(entry logline.Entry, file string, line int) (event.Event, bool) {
 	at := LogPosition{Time: entry.Time, File: file, Line: line}
 	name := entry.Fields["name"]
 
 	switch entry.Message {
 	case creatingDMDeviceNVMe, creatingDMDeviceUblk:
 		if name == "" {
-			return
+			return event.Event{}, false
 		}
 		t.waiting[name] = DMDevice{
 			Node:              t.node,
@@ -172,38 +202,88 @@ func (t *DMTracker) Add(entry logline.Entry, file string, line int) {
 		// keeps the device and does not create a new one. So the removal
 		// before this line was not such a removal.
 		delete(t.removing, name)
+		return event.Event{}, false
 
 	case skippingDMDeviceNVMe, skippingDMDeviceUblk:
 		delete(t.waiting, name)
+		return event.Event{}, false
+
+	case suspendingDMDevice:
+		return t.deviceEvent(entry, name, "suspending")
+
+	case resumingDMDevice:
+		return t.deviceEvent(entry, name, "resuming")
 
 	case removingDMDevice:
+		// Make the event first: it needs the device that is there now.
+		e, ok := t.deviceEvent(entry, name, "removing")
 		delete(t.waiting, name)
-		if i, ok := t.present[name]; ok {
+		if i, present := t.present[name]; present {
 			t.devices[i].End = at
 			delete(t.present, name)
 			t.removing[name] = i
 		}
+		return e, ok
 
 	case dmDeviceStillBusy:
-		if i, ok := t.removing[name]; ok {
+		e, ok := t.deviceEvent(entry, name, "still busy")
+		if ok && entry.Fields["error"] != "" {
+			e.Fields["error"] = entry.Fields["error"]
+		}
+		if i, removing := t.removing[name]; removing {
 			t.devices[i].End = LogPosition{}
 			t.present[name] = i
 			delete(t.removing, name)
 		}
+		return e, ok
 
 	default:
 		m := creatingDeviceNode.FindStringSubmatch(entry.Message)
 		if m == nil {
-			return
+			return event.Event{}, false
 		}
 		device, waits := t.waiting[m[1]]
 		if !waits {
-			return
+			return event.Event{}, false
 		}
 		delete(t.waiting, device.Name)
 		device.Device = "dm-" + m[2]
 		t.start(device)
+
+		e, _ := t.deviceEvent(entry, device.Name, "created")
+		if device.ControllerAtStart != "" {
+			e.Fields["controller"] = device.ControllerAtStart
+			e.InferredFields = append(e.InferredFields, "controller")
+		}
+		if device.NamespaceAtStart != "" {
+			e.Fields["namespace"] = device.NamespaceAtStart
+			e.InferredFields = append(e.InferredFields, "namespace")
+		}
+		return e, true
 	}
+}
+
+// deviceEvent returns an event about the device with the given name. It
+// returns false if the DMTracker knows no device with that name.
+//
+// A device that the instance-manager began to remove is still known: the
+// removal can fail, and the instance-manager can try again.
+func (t *DMTracker) deviceEvent(entry logline.Entry, name, to string) (event.Event, bool) {
+	i, ok := t.present[name]
+	if !ok {
+		i, ok = t.removing[name]
+	}
+	if !ok {
+		return event.Event{}, false
+	}
+	return event.Event{
+		Time:   entry.Time,
+		Source: event.SourceIM,
+		Kind:   event.KindBlockDevice,
+		Object: t.devices[i].Device,
+		Type:   event.TypeState,
+		Fields: map[string]string{"to": to, "target": name},
+	}, true
 }
 
 // start adds a device that is there now. It ends the devices that cannot

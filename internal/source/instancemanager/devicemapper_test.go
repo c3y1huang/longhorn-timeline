@@ -1,9 +1,14 @@
 package instancemanager
 
 import (
+	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/c3y1huang/longhorn-timeline/internal/event"
 )
 
 const dmLogFile = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log"
@@ -57,6 +62,128 @@ func checkDMDevices(t *testing.T, got, want []DMDevice) {
 	if !slices.Equal(got, want) {
 		t.Errorf("devices =\n%+v\nwant\n%+v", got, want)
 	}
+}
+
+// trackEvents gives the lines to a new tracker, as the lines of dmLogFile.
+// It returns one text for each event: the number of the line, the device,
+// the fields in alphabetical order, and the inferred fields. It also
+// returns the devices.
+func trackEvents(t *testing.T, lines ...string) ([]string, []DMDevice) {
+	t.Helper()
+	tracker := NewDMTracker("node-1")
+	var events []string
+	for i, line := range lines {
+		entry, ok := Parse(line)
+		if !ok {
+			t.Fatalf("Parse(%q) = false, want true", line)
+		}
+		e, ok := tracker.Add(entry, dmLogFile, i+1)
+		if !ok {
+			continue
+		}
+		if !e.Time.Equal(entry.Time) || e.Source != event.SourceIM || e.Kind != event.KindBlockDevice || e.Type != event.TypeState {
+			t.Errorf("line %d: event = %+v, want the time of the line, source im, kind blockdevice, type state", i+1, e)
+		}
+		text := fmt.Sprintf("%d %s", i+1, e.Object)
+		for _, key := range slices.Sorted(maps.Keys(e.Fields)) {
+			text += " " + key + "=" + e.Fields[key]
+		}
+		if len(e.InferredFields) > 0 {
+			text += " inferred=" + strings.Join(e.InferredFields, ",")
+		}
+		events = append(events, text)
+	}
+	return events, tracker.Devices()
+}
+
+func checkEvents(t *testing.T, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("events =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Each line that changes a device is an event on the device. The line with
+// the number is the event "created", and it has the controller and the
+// namespace of the line before it.
+func TestDMTrackerEvents(t *testing.T) {
+	got, _ := trackEvents(t,
+		creatingLine("07:24:39", "vol-1", "nvme0", "nvme0n1"),
+		deviceNodeLine("07:24:39", "vol-1", "254:0"),
+		dmLine("07:24:53", suspendingDMDevice, nameField("vol-1")),
+		dmLine("07:24:53", "Suspended the dm device", " endpoint=/dev/longhorn/vol-1"),
+		dmLine("07:24:54", resumingDMDevice, nameField("vol-1")),
+		dmLine("07:33:57", removingDMDevice, nameField("vol-1")),
+
+		// The device is created again on another controller. The same
+		// line then creates the device file again, with no new device.
+		creatingLine("07:34:03", "vol-1", "nvme2", "nvme0n1"),
+		deviceNodeLine("07:34:03", "vol-1", "254:0"),
+		deviceNodeLine("07:35:00", "vol-1", "254:0"),
+
+		// A ublk device has no controller.
+		dmLine("07:40:00", creatingDMDeviceUblk, nameField("vol-2")),
+		deviceNodeLine("07:40:00", "vol-2", "254:1"),
+	)
+	checkEvents(t, got, []string{
+		"2 dm-0 controller=nvme0 namespace=nvme0n1 target=vol-1 to=created inferred=controller,namespace",
+		"3 dm-0 target=vol-1 to=suspending",
+		"5 dm-0 target=vol-1 to=resuming",
+		"6 dm-0 target=vol-1 to=removing",
+		"8 dm-0 controller=nvme2 namespace=nvme0n1 target=vol-1 to=created inferred=controller,namespace",
+		"11 dm-1 target=vol-2 to=created",
+	})
+}
+
+// The lines of a support bundle of Longhorn v1.14.0-dev, with fewer
+// fields. The first removal fails with no line that says so. The second
+// one fails with the line that the device is busy. The instance-manager
+// then keeps the device.
+func TestDMTrackerEventsBusyDevice(t *testing.T) {
+	events, devices := trackEvents(t,
+		creatingLine("02:34:05", "vol-1", "nvme1", "nvme1n1"),
+		deviceNodeLine("02:34:15", "vol-1", "254:1"), // ten seconds later
+		dmLine("02:34:16", removingDMDevice, " controllerName=nvme1"+nameField("vol-1")+" namespaceName=nvme1n1"),
+		dmLine("02:34:16", removingDMDevice, nameField("vol-1")),
+		dmLine("02:34:16", dmDeviceStillBusy, ` error="failed after 10 attempts"`+nameField("vol-1")),
+		dmLine("02:34:17", "Linear dm device is busy, replacing the target device for NVMe/TCP initiator", nameField("vol-1")),
+		dmLine("02:34:17", "Trying to reuse the linear dm device that has deferred-remove flag set, the device will be removed after not busy", nameField("vol-1")),
+		dmLine("02:34:17", "Linear dm device already maps the current device, skipping the target replacement", nameField("vol-1")),
+		dmLine("02:34:17", "Successfully replaced the target device for NVMe/TCP initiator", nameField("vol-1")),
+		dmLine("02:34:17", "Creating endpoint /dev/longhorn/vol-1", nameField("vol-1")),
+		deviceNodeLine("02:34:17", "vol-1", "254:1"),
+	)
+	checkEvents(t, events, []string{
+		"2 dm-1 controller=nvme1 namespace=nvme1n1 target=vol-1 to=created inferred=controller,namespace",
+		"3 dm-1 target=vol-1 to=removing",
+		"4 dm-1 target=vol-1 to=removing",
+		"5 dm-1 error=failed after 10 attempts target=vol-1 to=still busy",
+	})
+	checkDMDevices(t, devices, []DMDevice{
+		{Node: "node-1", Device: "dm-1", Name: "vol-1", Start: at("02:34:05", 1), ControllerAtStart: "nvme1", NamespaceAtStart: "nvme1n1"},
+	})
+}
+
+// A line that does not have the number of the device is an event only if
+// the tracker knows a device with the name on the line.
+func TestDMTrackerNoEventForUnknownDevice(t *testing.T) {
+	got, _ := trackEvents(t,
+		// The log starts after the device of vol-1 was created.
+		dmLine("07:00:00", suspendingDMDevice, nameField("vol-1")),
+		dmLine("07:00:01", resumingDMDevice, nameField("vol-1")),
+		dmLine("07:00:02", removingDMDevice, nameField("vol-1")),
+		dmLine("07:00:03", dmDeviceStillBusy, nameField("vol-1")),
+		deviceNodeLine("07:00:04", "vol-1", "254:0"),
+
+		// The device of another name is known.
+		creatingLine("07:10:00", "vol-2", "nvme0", "nvme0n1"),
+		deviceNodeLine("07:10:00", "vol-2", "254:0"),
+		dmLine("07:10:01", suspendingDMDevice, nameField("vol-1")),
+		dmLine("07:10:02", suspendingDMDevice, ""),
+	)
+	checkEvents(t, got, []string{
+		"7 dm-0 controller=nvme0 namespace=nvme0n1 target=vol-2 to=created inferred=controller,namespace",
+	})
 }
 
 // The lines of the node ip-10-0-1-73 in a support bundle of Longhorn
