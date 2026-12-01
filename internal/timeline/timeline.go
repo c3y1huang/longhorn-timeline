@@ -105,6 +105,12 @@ type LogPosition struct {
 	// that creates a device.
 	Controller string `json:"controller,omitempty"`
 	Namespace  string `json:"namespace,omitempty"`
+
+	// SubsystemCheck says whether Controller and Namespace agree with
+	// what the tool inferred from the kernel log. Only the line that
+	// creates a device has it. It is nil for a device on a ublk device,
+	// which has no NVMe controller.
+	SubsystemCheck *SubsystemCheck `json:"subsystemCheck,omitempty"`
 }
 
 // KernelDropped is one line of a system log where the kernel says that it
@@ -221,7 +227,9 @@ var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.Sour
 //     device-mapper devices of each node.
 //  4. Read every line of the system log of every node.
 //  5. Turn each line that reports a change to the volume into an event.
-//  6. Put the events in order.
+//  6. Check the device-mapper devices of the volume against the kernel
+//     events. See SubsystemCheck.
+//  7. Put the events in order.
 //
 // Build returns an error if the volume is not in the bundle.
 //
@@ -249,6 +257,14 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		return nil, err
 	}
 
+	// The check needs the kernel events in the order of the files and
+	// lines, so it comes before the sort.
+	devices := []DeviceMapperDevice{}
+	for _, d := range volumeDevices {
+		check := checkSubsystem(d, v.Name, kernelEvents, hasKernelLog(kernelLogs.Files, d.Node))
+		devices = append(devices, volumeDevice(d, check))
+	}
+
 	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents))
 	events = append(append(events, managerEvents...), kernelEvents...)
 	event.Sort(events)
@@ -257,7 +273,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		Volume:                v.Name,
 		DataEngine:            v.DataEngine,
 		Objects:               v.Objects,
-		DeviceMapperDevices:   volumeDevices,
+		DeviceMapperDevices:   devices,
 		LogSources:            []LogSource{managerLogs, kernelLogs, instanceManagerLogs},
 		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
@@ -330,7 +346,7 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 // readInstanceManagerLogs reads the instance-manager logs. It returns the
 // device-mapper devices that the instance-managers created, in the order
 // of the files and lines:
-//   - The devices of the volume, for Timeline.DeviceMapperDevices.
+//   - The devices of the volume. See volumeDevice.
 //   - The devices of all volumes by node, for the Tracker of each node.
 //
 // No line of an instance-manager log is an event yet. So every line that
@@ -339,14 +355,14 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 // A pod log whose node is not known gives no device-mapper devices,
 // because the device names of a node mean nothing on another node. Its
 // lines still count as lines left out.
-func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []DeviceMapperDevice, map[string][]kernel.DeviceMapperDevice, error) {
+func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []instancemanager.DMDevice, map[string][]kernel.DeviceMapperDevice, error) {
 	logs := LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}}
 	files, err := instancemanager.LogFiles(b)
 	if err != nil {
 		return logs, nil, nil, err
 	}
 
-	volumeDevices := []DeviceMapperDevice{}
+	var volumeDevices []instancemanager.DMDevice
 	devicesByNode := map[string][]kernel.DeviceMapperDevice{}
 	var tracker *instancemanager.DMTracker
 	var tracked instancemanager.LogFile // a file of the instance-manager that tracker follows
@@ -359,7 +375,7 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []
 				Device: d.Device, Name: d.Name, From: d.Start.Time, To: d.End.Time,
 			})
 			if d.Name == v.Name {
-				volumeDevices = append(volumeDevices, volumeDevice(d))
+				volumeDevices = append(volumeDevices, d)
 			}
 		}
 	}
@@ -401,13 +417,14 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []
 }
 
 // volumeDevice returns a device-mapper device of the volume in the form of
-// Timeline.DeviceMapperDevices.
-func volumeDevice(d instancemanager.DMDevice) DeviceMapperDevice {
+// Timeline.DeviceMapperDevices, with the result of checkSubsystem.
+func volumeDevice(d instancemanager.DMDevice, check *SubsystemCheck) DeviceMapperDevice {
 	device := DeviceMapperDevice{
 		Node: d.Node, Device: d.Device, Name: d.Name,
 		Start: LogPosition{
 			Time: d.Start.Time, File: d.Start.File, Line: d.Start.Line,
 			Controller: d.ControllerAtStart, Namespace: d.NamespaceAtStart,
+			SubsystemCheck: check,
 		},
 	}
 	if !d.End.Time.IsZero() {
@@ -498,6 +515,17 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 	}
 	logs.Events = len(events)
 	return logs, events, dropped, nil
+}
+
+// hasKernelLog reports whether the tool read a system log file of the
+// node. kernelFiles are the system log files in the bundle.
+func hasKernelLog(kernelFiles []source.LogFile, node string) bool {
+	for _, f := range kernelFiles {
+		if f.Node == node && f.Skip == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // nodesWithoutKernelLog returns the nodes whose kernel log the tool did not

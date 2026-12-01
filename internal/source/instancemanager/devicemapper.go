@@ -46,6 +46,11 @@ type DMDevice struct {
 	// block device under the device later, so they can be out of date.
 	ControllerAtStart string
 	NamespaceAtStart  string
+
+	// Ublk says that the device is on top of a ublk device, and not on
+	// top of an NVMe block device. The line that creates the device says
+	// which one it is. A ublk device has no NVMe controller.
+	Ublk bool
 }
 
 // The messages that the instance-manager writes about a device-mapper
@@ -161,6 +166,7 @@ func (t *DMTracker) Add(entry logline.Entry, file string, line int) {
 			Start:             at,
 			ControllerAtStart: entry.Fields["controllerName"],
 			NamespaceAtStart:  entry.Fields["namespaceName"],
+			Ublk:              entry.Message == creatingDMDeviceUblk,
 		}
 		// When a removal finds the device busy, the instance-manager
 		// keeps the device and does not create a new one. So the removal

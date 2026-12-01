@@ -22,6 +22,20 @@ const blockDevice = `nvme\d+(?:c\d+)?n\d+(?:p\d+)?`
 // is the first part of the name, for example nvme1 in nvme1c2n1.
 var blockDeviceSubsystem = regexp.MustCompile(`^(nvme\d+)(?:c\d+)?n\d+(?:p\d+)?$`)
 
+// BlockDeviceSubsystem returns the first part of the name of an NVMe block
+// device, for example nvme1 for nvme1n1. With NVMe multipath, it is the
+// name of the subsystem that the block device belongs to. See
+// Tracker.targetOfBlockDevice.
+//
+// It returns false if the name is not the name of an NVMe block device.
+func BlockDeviceSubsystem(blockDevice string) (string, bool) {
+	m := blockDeviceSubsystem.FindStringSubmatch(blockDevice)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
 // blockErrors lists the messages about failed I/O on a block device that
 // become events. The kernel writes them in these places:
 //
@@ -155,11 +169,10 @@ func (t *Tracker) eventOnBlockDevice(line Line, kind event.Kind, blockDevice str
 // either in that subsystem, and the first step finds it, or the subsystem
 // does not exist, and no line names its block device.
 func (t *Tracker) targetOfBlockDevice(blockDevice string) (nqn string, ok bool) {
-	m := blockDeviceSubsystem.FindStringSubmatch(blockDevice)
-	if m == nil {
+	name, ok := BlockDeviceSubsystem(blockDevice)
+	if !ok {
 		return "", false
 	}
-	name := m[1]
 
 	for _, device := range t.devices {
 		// All devices of a subsystem have the same target, so the first

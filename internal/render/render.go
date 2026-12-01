@@ -47,6 +47,40 @@ const kernelDroppedNote = `                 The kernel limits how many lines of 
                  mount or unmount line as "ext4 mount or unmount" or as "ext4 message".
 `
 
+// subsystemWarning is the text for a device-mapper device where the check
+// of the subsystem differs. Its values are the controller, the node, the
+// subsystem that the tool inferred, and the block device.
+const subsystemWarning = `Warning:  the kernel log and the instance-manager log disagree about %s on %s: the tool
+          inferred the subsystem %s, and the instance-manager log names %s. Block device
+          events of this volume may be linked to the wrong volume, or not linked.
+`
+
+// deviceLines returns the "Devices" lines of Text, and the "Warning" lines
+// that follow them. It returns an empty text if there are no devices.
+func deviceLines(devices []timeline.DeviceMapperDevice) string {
+	lines, warnings := "", ""
+	for i, d := range devices {
+		label := "Devices:  "
+		if i > 0 {
+			label = "          "
+		}
+		lines += fmt.Sprintf("%s%s on %s, from %s", label, d.Device, d.Node, d.Start.Time.UTC().Format(timeFormat))
+		if d.End != nil {
+			lines += " to " + d.End.Time.UTC().Format(timeFormat)
+		}
+		if check := d.Start.SubsystemCheck; check != nil {
+			switch check.Result {
+			case timeline.SubsystemNotChecked:
+				lines += " (subsystem not checked: " + check.Reason + ")"
+			case timeline.SubsystemDiffers:
+				warnings += fmt.Sprintf(subsystemWarning, d.Start.Controller, d.Node, check.KernelSubsystem, d.Start.Namespace)
+			}
+		}
+		lines += "\n"
+	}
+	return lines + warnings
+}
+
 // Text prints a summary, then one line for each event, in the order given:
 //
 //	Volume:   vol-1 (data engine v2)
@@ -77,6 +111,11 @@ const kernelDroppedNote = `                 The kernel limits how many lines of 
 //     one on each line. A device with no "to" has no end in the
 //     instance-manager logs. The lines are left out if the volume has no
 //     such device.
+//   - A device line says nothing about the check of the subsystem when the
+//     check agrees. See timeline.SubsystemCheck. It ends with the reason
+//     when the tool could not check, for example "(subsystem not checked:
+//     no kernel log of the node)". A "Warning" follows the "Devices"
+//     lines for each device where the check differs.
 //   - A "Hidden" line follows the "Events" line for each log source that
 //     is not in ShownSources, for example "Hidden:   8 kernel events".
 //     The events table does not have these events.
@@ -108,18 +147,7 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	if outOfOrder > 0 {
 		events += fmt.Sprintf(" (%d out of order, marked with *)", outOfOrder)
 	}
-	devices := ""
-	for i, d := range t.DeviceMapperDevices {
-		label := "Devices:  "
-		if i > 0 {
-			label = "          "
-		}
-		devices += fmt.Sprintf("%s%s on %s, from %s", label, d.Device, d.Node, d.Start.Time.UTC().Format(timeFormat))
-		if d.End != nil {
-			devices += " to " + d.End.Time.UTC().Format(timeFormat)
-		}
-		devices += "\n"
-	}
+	devices := deviceLines(t.DeviceMapperDevices)
 	hidden := ""
 	for _, logs := range t.LogSources {
 		if !slices.Contains(t.ShownSources, logs.Source) {
@@ -312,7 +340,8 @@ func quoteIfNeeded(value string) string {
 //	  "objects": [{"kind": "volume", "name": "vol-1", "node": "node-1"}, ...],
 //	  "deviceMapperDevices": [
 //	    {"node": "node-1", "device": "dm-1", "name": "vol-1",
-//	     "start": {"time": "2026-11-25T07:25:17.562909383Z", "file": "...", "line": 209, "controller": "nvme1", "namespace": "nvme1n1"},
+//	     "start": {"time": "2026-11-25T07:25:17.562909383Z", "file": "...", "line": 209, "controller": "nvme1", "namespace": "nvme1n1",
+//	               "subsystemCheck": {"result": "agrees", "kernelSubsystem": "nvme1"}},
 //	     "end": {"time": "2026-11-25T07:33:57.89181728Z", "file": "...", "line": 292}}
 //	  ],
 //	  "logSources": [

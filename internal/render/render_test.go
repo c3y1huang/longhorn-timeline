@@ -194,19 +194,24 @@ func testDevices() []timeline.DeviceMapperDevice {
 	return []timeline.DeviceMapperDevice{
 		{
 			Node: "node-1", Device: "dm-1", Name: "vol-1",
-			Start: timeline.LogPosition{Time: at("07:25:17.562909383"), File: file, Line: 209, Controller: "nvme1", Namespace: "nvme1n1"},
-			End:   &timeline.LogPosition{Time: at("07:33:57.89181728"), File: file, Line: 292},
+			Start: timeline.LogPosition{
+				Time: at("07:25:17.562909383"), File: file, Line: 209, Controller: "nvme1", Namespace: "nvme1n1",
+				SubsystemCheck: &timeline.SubsystemCheck{Result: timeline.SubsystemAgrees, KernelSubsystem: "nvme1"},
+			},
+			End: &timeline.LogPosition{Time: at("07:33:57.89181728"), File: file, Line: 292},
 		},
 		{
+			// A device on a ublk device has no check.
 			Node: "node-1", Device: "dm-1", Name: "vol-1",
-			Start: timeline.LogPosition{Time: at("07:34:03.559704159"), File: file, Line: 318, Controller: "nvme2", Namespace: "nvme1n1"},
+			Start: timeline.LogPosition{Time: at("07:34:03.559704159"), File: file, Line: 318},
 		},
 	}
 }
 
 // The device-mapper devices of the volume are between the objects and the
 // events, also when the kernel events are hidden. A device with no end has
-// no "to".
+// no "to". A device where the check of the subsystem agrees, and a device
+// with no check, have nothing after the times.
 func TestTextDeviceMapperDevices(t *testing.T) {
 	const want = `Volume:   vol-1 (data engine v2)
 Objects:  engines: 1, engine frontends: 0, replicas: 1
@@ -225,6 +230,68 @@ Hidden:   0 kernel events
 	}
 	if got := out.String(); !strings.HasPrefix(got, want) {
 		t.Errorf("Text() =\n%s\nwant it to start with\n%s", got, want)
+	}
+}
+
+// A device that the tool could not check ends with the reason. A device
+// where the two logs disagree has a warning after the device lines.
+func TestTextSubsystemCheck(t *testing.T) {
+	const want = `Volume:   vol-1 (data engine v2)
+Objects:  engines: 1, engine frontends: 0, replicas: 1
+Devices:  dm-0 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z
+          dm-0 on node-1, from 2026-11-25T07:34:03.559Z
+          dm-3 on node-2, from 2026-11-25T07:40:00.000Z (subsystem not checked: no kernel log of the node)
+Warning:  the kernel log and the instance-manager log disagree about nvme2 on node-1: the tool
+          inferred the subsystem nvme1, and the instance-manager log names nvme2n1. Block device
+          events of this volume may be linked to the wrong volume, or not linked.
+Events:   0
+` + summary
+	tl := testTimeline(nil)
+	tl.DeviceMapperDevices = []timeline.DeviceMapperDevice{
+		{
+			Node: "node-1", Device: "dm-0", Name: "vol-1",
+			Start: timeline.LogPosition{
+				Time: at("07:25:17.562909383"), Controller: "nvme1", Namespace: "nvme1n1",
+				SubsystemCheck: &timeline.SubsystemCheck{Result: timeline.SubsystemAgrees, KernelSubsystem: "nvme1"},
+			},
+			End: &timeline.LogPosition{Time: at("07:33:57.89181728")},
+		},
+		{
+			Node: "node-1", Device: "dm-0", Name: "vol-1",
+			Start: timeline.LogPosition{
+				Time: at("07:34:03.559704159"), Controller: "nvme2", Namespace: "nvme2n1",
+				SubsystemCheck: &timeline.SubsystemCheck{Result: timeline.SubsystemDiffers, KernelSubsystem: "nvme1"},
+			},
+		},
+		{
+			Node: "node-2", Device: "dm-3", Name: "vol-1",
+			Start: timeline.LogPosition{
+				Time: at("07:40:00"), Controller: "nvme0", Namespace: "nvme0n1",
+				SubsystemCheck: &timeline.SubsystemCheck{Result: timeline.SubsystemNotChecked, Reason: "no kernel log of the node"},
+			},
+		},
+	}
+
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, want) {
+		t.Errorf("Text() =\n%s\nwant it to start with\n%s", got, want)
+	}
+
+	// JSON has the reason, and the subsystem that the tool inferred.
+	out.Reset()
+	if err := JSON(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\"subsystemCheck\": {\n          \"result\": \"differs\",\n          \"kernelSubsystem\": \"nvme1\"\n        }",
+		"\"subsystemCheck\": {\n          \"result\": \"not checked\",\n          \"reason\": \"no kernel log of the node\"\n        }",
+	} {
+		if got := out.String(); !strings.Contains(got, want) {
+			t.Errorf("JSON() =\n%s\nwant it to have\n%s", got, want)
+		}
 	}
 }
 
@@ -492,7 +559,8 @@ func TestJSONKernelDropped(t *testing.T) {
 
 // JSON has the two log lines of each device-mapper device. A device with
 // no end has no "end". The line that removes a device does not name a
-// controller or a namespace.
+// controller or a namespace. A device on a ublk device has no controller,
+// no namespace, and no check of the subsystem.
 func TestJSONDeviceMapperDevices(t *testing.T) {
 	tl := testTimeline([]event.Event{})
 	tl.DeviceMapperDevices = testDevices()
@@ -508,7 +576,11 @@ func TestJSONDeviceMapperDevices(t *testing.T) {
         "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
         "line": 209,
         "controller": "nvme1",
-        "namespace": "nvme1n1"
+        "namespace": "nvme1n1",
+        "subsystemCheck": {
+          "result": "agrees",
+          "kernelSubsystem": "nvme1"
+        }
       },
       "end": {
         "time": "2026-11-25T07:33:57.89181728Z",
@@ -523,9 +595,7 @@ func TestJSONDeviceMapperDevices(t *testing.T) {
       "start": {
         "time": "2026-11-25T07:34:03.559704159Z",
         "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
-        "line": 318,
-        "controller": "nvme2",
-        "namespace": "nvme1n1"
+        "line": 318
       }
     }
   ],

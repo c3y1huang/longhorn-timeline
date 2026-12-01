@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -389,6 +390,7 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 			imLine("07:30:00", "Removing linear dm device", " name=vol-1"),
 		),
 		"logs/messages": lines(
+			kernelConnect, // nvme1 is connected to vol-1, before the device of vol-1 is created
 			dm0Mounted,
 			mountedLine("07:25:20", "dm-1"), // the device of res-vol-1
 			mountedLine("07:25:21", "dm-2"),
@@ -415,15 +417,16 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 	}
 
 	want := []row{
+		{"nvme1", "node-1", messages, 1, kernelConnect},
 		{"vol-1", "node-1", logA, 1, ownerLine},
 		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
 		{"vol-1-e-0", "node-1", logA, 5, engineLine},
-		{"dm-0", "node-1", messages, 1, dm0Mounted},
+		{"dm-0", "node-1", messages, 2, dm0Mounted},
 	}
 	if !slices.Equal(rows(got.Events), want) {
 		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
 	}
-	mounted := got.Events[3]
+	mounted := got.Events[4]
 	if mounted.Source != event.SourceKernel || mounted.Kind != event.KindFilesystem || mounted.Fields["to"] != "mounted" ||
 		mounted.Fields["target"] != "vol-1" || !slices.Equal(mounted.InferredFields, []string{"target"}) {
 		t.Errorf("event = %+v, want a kernel event \"mounted\" of a filesystem with the inferred target vol-1", mounted)
@@ -432,8 +435,8 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 	// The lines about dm-2 and dm-3 are not linked. The line about dm-1 is
 	// about another volume.
 	kernelLogs := got.LogSources[1]
-	if kernelLogs.Events != 1 || *kernelLogs.LinesNotLinked != 2 {
-		t.Errorf("kernel logs: %d events, %d not linked; want 1 and 2", kernelLogs.Events, *kernelLogs.LinesNotLinked)
+	if kernelLogs.Events != 2 || *kernelLogs.LinesNotLinked != 2 {
+		t.Errorf("kernel logs: %d events, %d not linked; want 2 and 2", kernelLogs.Events, *kernelLogs.LinesNotLinked)
 	}
 
 	imLogs := got.LogSources[2]
@@ -459,35 +462,46 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 	// The list has the devices of vol-1 on the nodes that are known, and
 	// not the device of res-vol-1. The device on node-1 has an end, and
 	// the device on node-2 has none.
+	//
+	// On node-1, the kernel log connects nvme1 to vol-1 before the line
+	// that creates the device, and the tool inferred the subsystem nvme1.
+	// The line names nvme1n1, so the check agrees. The bundle has no
+	// kernel log of node-2.
 	day := func(hour, minute, second int) time.Time {
 		return time.Date(2026, 11, 25, hour, minute, second, 0, time.UTC)
 	}
 	wantDevices := []DeviceMapperDevice{
 		{
 			Node: "node-1", Device: "dm-0", Name: "vol-1",
-			Start: LogPosition{Time: day(7, 24, 39), File: oldNodeFile, Line: 1, Controller: "nvme1", Namespace: "nvme1n1"},
-			End:   &LogPosition{Time: day(7, 30, 0), File: nodeFile, Line: 5},
+			Start: LogPosition{
+				Time: day(7, 24, 39), File: oldNodeFile, Line: 1, Controller: "nvme1", Namespace: "nvme1n1",
+				SubsystemCheck: &SubsystemCheck{Result: SubsystemAgrees, KernelSubsystem: "nvme1"},
+			},
+			End: &LogPosition{Time: day(7, 30, 0), File: nodeFile, Line: 5},
 		},
 		{
 			Node: "node-2", Device: "dm-3", Name: "vol-1",
-			Start: LogPosition{Time: day(7, 20, 0), File: node2PodLog, Line: 1, Controller: "nvme1", Namespace: "nvme1n1"},
+			Start: LogPosition{
+				Time: day(7, 20, 0), File: node2PodLog, Line: 1, Controller: "nvme1", Namespace: "nvme1n1",
+				SubsystemCheck: &SubsystemCheck{Result: SubsystemNotChecked, Reason: "no kernel log of the node"},
+			},
 		},
 	}
-	sameDevice := func(x, y DeviceMapperDevice) bool {
-		sameEnd := (x.End == nil) == (y.End == nil) && (x.End == nil || *x.End == *y.End)
-		x.End, y.End = nil, nil
-		return x == y && sameEnd
-	}
-	if !slices.EqualFunc(got.DeviceMapperDevices, wantDevices, sameDevice) {
+	if !reflect.DeepEqual(got.DeviceMapperDevices, wantDevices) {
 		t.Errorf("DeviceMapperDevices =\n%s\nwant\n%s", describeDevices(got.DeviceMapperDevices), describeDevices(wantDevices))
 	}
 }
 
-// describeDevices prints the devices with the End that a pointer hides.
+// describeDevices prints the devices with the values that a pointer hides.
 func describeDevices(devices []DeviceMapperDevice) string {
 	text := ""
 	for _, d := range devices {
-		text += fmt.Sprintf("%s %s %s start %+v", d.Node, d.Device, d.Name, d.Start)
+		start := d.Start
+		start.SubsystemCheck = nil
+		text += fmt.Sprintf("%s %s %s start %+v", d.Node, d.Device, d.Name, start)
+		if d.Start.SubsystemCheck != nil {
+			text += fmt.Sprintf(" check %+v", *d.Start.SubsystemCheck)
+		}
 		if d.End != nil {
 			text += fmt.Sprintf(" end %+v", *d.End)
 		}

@@ -183,10 +183,22 @@ func TestDMTrackerNoDevice(t *testing.T) {
 	}
 }
 
-// A ublk device has no NVMe controller.
+// A ublk device has no NVMe controller. The message says that the device
+// is a ublk device.
 func TestDMTrackerUblk(t *testing.T) {
 	got := track(t,
 		dmLine("07:00:00", creatingDMDeviceUblk, nameField("vol-1")),
+		deviceNodeLine("07:00:00", "vol-1", "254:0"),
+	)
+	checkDMDevices(t, got, []DMDevice{
+		{Node: "node-1", Device: "dm-0", Name: "vol-1", Start: at("07:00:00", 1), Ublk: true},
+	})
+}
+
+// An NVMe/TCP line without a controller is not a ublk device.
+func TestDMTrackerNVMeWithoutController(t *testing.T) {
+	got := track(t,
+		dmLine("07:00:00", creatingDMDeviceNVMe, nameField("vol-1")),
 		deviceNodeLine("07:00:00", "vol-1", "254:0"),
 	)
 	checkDMDevices(t, got, []DMDevice{
