@@ -693,11 +693,58 @@ func TestMatchLifecycle(t *testing.T) {
 	}
 }
 
+// The lines of a restore frontend are from two support bundles, of
+// Longhorn v1.13.1 and v1.14.0-dev, with shorter names and fewer fields.
+// The instance-manager writes the first one, with the name of the restore
+// frontend in the log field "enginefrontend". The events are events of
+// the restore frontend, and not of the engine that the lines also name.
+func TestMatchLifecycleOfRestoreFrontend(t *testing.T) {
+	tests := []struct {
+		name   string
+		line   string
+		wantTo string
+	}{
+		{"creating", serverLine("info", "Creating temporary engine frontend for backup restore request", " engine=vol-1-e-0 enginefrontend=vol-1-e-0-restore replicas=3 volume=vol-1"), "creating"},
+		{"created", frontendLine("vol-1-e-0-restore", "info", "Created engine frontend", ""), "created"},
+		{"deleting", frontendLine("vol-1-e-0-restore", "info", "Backup restore complete, tearing down NVMe-TCP frontend", ""), "deleting"},
+		{"deleted", frontendLine("vol-1-e-0-restore", "info", "Unregistering the restore frontend after the successful data path teardown; the engine can accept a new restore", ""), "deleted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			got, ok := Match(entry, vol1())
+			if !ok {
+				t.Fatalf("Match(%q) = false, want an event", tt.line)
+			}
+			wantFields := map[string]string{"to": tt.wantTo}
+			if got.Kind != event.KindEngineFrontend || got.Object != "vol-1-e-0-restore" || got.Type != event.TypeLifecycle || !maps.Equal(got.Fields, wantFields) {
+				t.Errorf("event = %s %s %s with fields %v, want enginefrontend vol-1-e-0-restore lifecycle with fields %v",
+					got.Kind, got.Object, got.Type, got.Fields, wantFields)
+			}
+		})
+	}
+}
+
 func TestMatchLifecycleNoEvent(t *testing.T) {
 	tests := []struct {
 		name string
 		line string
 	}{
+		// The lines of a restore frontend, with the name of the engine
+		// only, or with the restore frontend of another volume.
+		{"teardown line with the name of the engine only", modeLine("vol-1-e-0", "info", "Backup restore complete, tearing down NVMe-TCP frontend", "")},
+		{"restore frontend of another volume", frontendLine("vol-2-e-0-restore", "info", "Backup restore complete, tearing down NVMe-TCP frontend", "")},
+		{"new restore frontend of another volume", serverLine("info", "Creating temporary engine frontend for backup restore request", " engine=vol-2-e-0 enginefrontend=vol-2-e-0-restore replicas=3 volume=vol-2")},
+
+		// The engine cleans up after a restore that failed early.
+		{"cleanup by the engine", modeLine("vol-1-e-0", "info", "Cleaning up temporary NVMe-TCP target nqn.2023-01.io.longhorn.spdk:volume-vol-1 after restore flow failure", "")},
+
+		// Steps of a restore on the restore frontend.
+		{"restore starting", frontendLine("vol-1-e-0-restore", "info", "Starting backup restore for backup nfs://host/store?backup=backup-1&volume=vol-0", "")},
+		{"endpoint of the restore", frontendLine("vol-1-e-0-restore", "info", "Using endpoint /dev/longhorn/vol-1 for backup restore", "")},
 		{"engine frontend of another volume", frontendLine("vol-2-ef-0", "info", "Created engine frontend", "")},
 		{"line with the name of the engine only", modeLine("vol-1-e-0", "info", "Created engine frontend", "")},
 

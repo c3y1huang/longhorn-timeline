@@ -119,9 +119,10 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 // own name. It has its own lines for "completed" and "cancelled". It has no
 // line for "failed": on a replica, a restore that fails ends with "error".
 //
-// The instance-manager also writes "Backup restore complete, tearing down
-// NVMe-TCP frontend". That line is not in the list: the instance-manager
-// writes it after a restore that failed too.
+// The restore frontend also writes "Backup restore complete, tearing down
+// NVMe-TCP frontend". That line is not an event of the restore: the
+// restore frontend writes it after a restore that failed too. It is a
+// lifecycle event of the restore frontend. See below.
 //
 // The patterns are from the source of longhorn-spdk-engine, v1.14.0-dev.
 // The lines of the engine for "started", "error", "failed", and
@@ -284,6 +285,33 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 // The four lines of the example are tested against real logs. The two
 // lines for a failure are from the source of longhorn-spdk-engine,
 // v1.14.0-dev.
+//
+// A restore frontend has other lines. It is the engine frontend that the
+// instance-manager makes for the time of one backup restore, with the
+// name of the engine and "-restore". See resolve.Find. Its lines look
+// like this:
+//
+//	msg="Creating temporary engine frontend for backup restore request" engine=vol-1-e-0 enginefrontend=vol-1-e-0-restore
+//	msg="Created engine frontend" engineFrontendName=vol-1-e-0-restore engineName=vol-1-e-0
+//	msg="Backup restore complete, tearing down NVMe-TCP frontend" engineFrontendName=vol-1-e-0-restore engineName=vol-1-e-0
+//	msg="Unregistering the restore frontend after the successful data path teardown; the engine can accept a new restore" engineFrontendName=vol-1-e-0-restore engineName=vol-1-e-0
+//
+// They are the events "creating", "created", "deleting", and "deleted".
+// Some things to know about these lines:
+//   - The instance-manager writes the first line, and the name of the
+//     restore frontend is in the log field "enginefrontend". The event
+//     has no "targetAddress".
+//   - "deleting" does not say that the restore completed, whatever the
+//     message says. See the part about a restore above.
+//   - A restore that fails early has no "deleting" and no "deleted": the
+//     engine cleans up, and writes "Cleaning up temporary NVMe-TCP target
+//     ... after restore flow failure" with its own name. That line is not
+//     in the list. The next restore starts with "creating" again.
+//   - The restore frontend writes "Created engine frontend" one time.
+//
+// The four lines are tested against real logs. The restore frontend may
+// have a line for a teardown that fails. It is not in the list: no bundle
+// seen so far has it.
 //
 // # Expansion of a volume
 //
@@ -493,6 +521,28 @@ var patterns = []pattern{
 		objectField: "engineFrontendName",
 		eventType:   event.TypeLifecycle,
 		to:          "delete failed",
+	},
+	{
+		// The instance-manager writes the line, with the name of the
+		// restore frontend in a log field of its own.
+		message:     regexp.MustCompile(`^Creating temporary engine frontend for backup restore request$`),
+		objectField: "enginefrontend",
+		eventType:   event.TypeLifecycle,
+		to:          "creating",
+	},
+	{
+		// The message says "complete", but the restore frontend writes
+		// it after a restore that failed too.
+		message:     regexp.MustCompile(`^Backup restore complete, tearing down NVMe-TCP frontend$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "deleting",
+	},
+	{
+		message:     regexp.MustCompile(`^Unregistering the restore frontend after the successful data path teardown; the engine can accept a new restore$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeLifecycle,
+		to:          "deleted",
 	},
 
 	// The patterns of the engine frontend are first. See the order of
