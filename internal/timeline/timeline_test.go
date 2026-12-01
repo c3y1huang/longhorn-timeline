@@ -783,10 +783,13 @@ func TestBuildCollapsesEqualEvents(t *testing.T) {
 }
 
 // The spdk_tgt log of node-1 has lines about vol-1 and about res-vol-1.
-// No line is an event. The lines that name vol-1 are lines left out.
+// The line of a reset is an event of the replica. The other lines that
+// name vol-1 are lines left out.
 func TestBuildSPDKLines(t *testing.T) {
-	const spdkLog = "nodes/node-1.zip/node-1/logs/spdk_tgt.log"
-
+	const (
+		spdkLog = "nodes/node-1.zip/node-1/logs/spdk_tgt.log"
+		reset   = "[2026-11-25 07:30:01.000000] bdev_nvme.c:2428:bdev_nvme_reset_ctrlr_complete: *ERROR*: [nqn.2023-01.io.longhorn.spdk:vol-1-r-aaa,10.42.1.17:20030,cntlid:1] Resetting controller failed."
+	)
 	files := testFiles()
 	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
 		"logs/spdk_tgt.log": lines(
@@ -794,6 +797,8 @@ func TestBuildSPDKLines(t *testing.T) {
 			"[2026-11-25 07:24:30.000000] bdev.c:9024:bdev_open_ext: *NOTICE*: Currently unable to find bdev with name: vol-1-e-0",
 			"[2026-11-25 07:24:31.000000] bdev.c:9024:bdev_open_ext: *NOTICE*: Currently unable to find bdev with name: res-vol-1-e-0",
 			"[2026-11-25 07:30:00.000000] nvme_ctrlr.c:1134:nvme_ctrlr_fail: *ERROR*: [nqn.2023-01.io.longhorn.spdk:internal-host,nqn.2023-01.io.longhorn.spdk:vol-1-r-aaa,10.42.1.17,cntlid:1] in failed state.",
+			reset,
+			"[2026-11-25 07:30:02.000000] bdev_nvme.c:2428:bdev_nvme_reset_ctrlr_complete: *ERROR*: [nqn.2023-01.io.longhorn.spdk:res-vol-1-r-bbb,10.42.1.17:20031,cntlid:1] Resetting controller failed.",
 			// A line without a time is not read, whatever it names.
 			`{"jsonrpc":"2.0","id":1,"result":"vol-1-e-0"}`,
 		),
@@ -808,19 +813,24 @@ func TestBuildSPDKLines(t *testing.T) {
 	if spdkLogs.Source != event.SourceSPDK || !slices.Equal(spdkLogs.Files, wantFiles) {
 		t.Errorf("spdk logs = %s with files %v, want spdk with %v", spdkLogs.Source, spdkLogs.Files, wantFiles)
 	}
-	if spdkLogs.Events != 0 || spdkLogs.LinesLeftOut != 2 || spdkLogs.LinesNotLinked != nil || spdkLogs.LinesFromOtherPrograms != nil {
-		t.Errorf("spdk logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 0, 2, nil, and nil",
+	if spdkLogs.Events != 1 || spdkLogs.LinesLeftOut != 2 || spdkLogs.LinesNotLinked != nil || spdkLogs.LinesFromOtherPrograms != nil {
+		t.Errorf("spdk logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 1, 2, nil, and nil",
 			spdkLogs.Events, spdkLogs.LinesLeftOut, spdkLogs.LinesNotLinked, spdkLogs.LinesFromOtherPrograms)
 	}
 
-	// The timeline has the events of the longhorn-manager logs only.
 	wantEvents := []row{
 		{"vol-1", "node-1", logA, 1, ownerLine},
 		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
 		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+		// The node is the node of the log, and not the node of the
+		// replica.
+		{"vol-1-r-aaa", "node-1", spdkLog, 5, reset},
 	}
 	if !slices.Equal(rows(got.Events), wantEvents) {
-		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), wantEvents)
+		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), wantEvents)
+	}
+	if e := got.Events[3]; e.Source != event.SourceSPDK || e.Kind != event.KindReplica || e.Type != event.TypeConnection || e.Fields["to"] != "reconnect failed" {
+		t.Errorf("event = %+v, want an spdk event \"reconnect failed\" of a replica", e)
 	}
 }
 

@@ -235,8 +235,8 @@ type LogSource struct {
 	//   - im: the same as for manager. Only a few kinds of lines are
 	//     events so far, so this number is high.
 	//   - spdk: the line has the NQN of a target of the volume, or the
-	//     name of a bdev of the volume. See spdk.Mentions. No line is an
-	//     event so far.
+	//     name of a bdev of the volume. See spdk.Mentions. Only a few
+	//     kinds of lines are events so far.
 	//   - kernel: the line is about an NVMe device of the volume. The
 	//     lines of other programs in the system log are not part of this
 	//     number. See LinesFromOtherPrograms.
@@ -334,7 +334,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	spdkLogs, err := readSPDKLogs(b, v)
+	spdkLogs, spdkEvents, err := readSPDKLogs(b, v)
 	if err != nil {
 		return nil, err
 	}
@@ -351,8 +351,8 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		devices = append(devices, endAtBoot(volumeDevice(d, check), boots))
 	}
 
-	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events))
-	events = append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...)
+	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events)+len(spdkEvents))
+	events = append(append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...), spdkEvents...)
 	event.Sort(events)
 	events = event.Collapse(events, CollapseGap)
 
@@ -694,31 +694,42 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 	return logs, events, dropped, boots, nil
 }
 
-// readSPDKLogs reads the spdk_tgt log of each node. It counts the lines
-// that mention the volume. No line is an event so far.
-func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, error) {
+// readSPDKLogs reads the spdk_tgt log of each node and returns the events
+// of the volume, in the order of the files and lines. Every other line
+// that mentions the volume is a line left out.
+func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, error) {
 	logs := LogSource{Logs: source.Logs{Source: event.SourceSPDK, Files: []source.LogFile{}}}
 	files, err := spdk.LogFiles(b)
 	if err != nil {
-		return logs, err
+		return logs, nil, err
 	}
 
+	var events []event.Event
 	for _, file := range files {
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			// A line without a time is an empty line or the JSON text
 			// of an answer. See spdk.ParseLine.
-			if spdkLine, parsed := spdk.ParseLine(line.Text); parsed && spdk.Mentions(spdkLine.Message, v) {
+			spdkLine, parsed := spdk.ParseLine(line.Text)
+			if !parsed {
+				return nil
+			}
+			if e, ok := spdk.Match(spdkLine, v); ok {
+				// Match does not know where the line came from.
+				e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
+				events = append(events, e)
+			} else if spdk.Mentions(spdkLine.Message, v) {
 				logs.LinesLeftOut++
 			}
 			return nil
 		})
 		if err != nil {
-			return logs, err
+			return logs, nil, err
 		}
 	}
-	return logs, nil
+	logs.Events = len(events)
+	return logs, events, nil
 }
 
 // hasKernelLog reports whether the tool read a system log file of the

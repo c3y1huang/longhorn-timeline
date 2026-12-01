@@ -48,6 +48,10 @@ const (
 	// not TypeState, which is the state that Longhorn reports for the
 	// object.
 	TypeLifecycle Type = "lifecycle"
+
+	// TypeConnection is about the connection between spdk_tgt and an
+	// NVMe target. See spdk.Match.
+	TypeConnection Type = "connection"
 )
 
 // Event is one state change, together with the log line it came from.
