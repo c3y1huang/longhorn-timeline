@@ -34,12 +34,17 @@ OTHER PROGRAMS  system log lines from other programs that mention the volume; th
 `
 
 // kernelDroppedNote explains the "Kernel dropped" lines.
-const kernelDroppedNote = `                 The kernel writes at most 10 lines of one kind in 5 seconds, and drops
-                 the rest. The number is for all disks of the node: the dropped lines
-                 can be about another volume, or about a disk that Longhorn does not use.
-                 The kernel dropped the lines before the reported time. The real number
-                 can be higher. "I/O requeued or failed" stands for the events
-                 "I/O requeued" and "I/O failed".
+const kernelDroppedNote = `                 The kernel limits how many lines of one kind it writes in a short time,
+                 and drops the rest. The number is for the whole node: the dropped lines
+                 can be about another volume, or about a disk or a filesystem that
+                 Longhorn does not use. The kernel dropped the lines before the reported
+                 time. The real number can be higher.
+
+                 "I/O requeued or failed" stands for the events "I/O requeued" and
+                 "I/O failed". "ext4 message" lines are all ext4 lines that are not
+                 errors or warnings; the events "mounted", "unmounting", "re-mounted",
+                 and "read-only" are among them. The kernel can report a dropped ext4
+                 mount or unmount line as "ext4 mount or unmount" or as "ext4 message".
 `
 
 // Text prints a summary, then one line for each event, in the order given:
@@ -75,8 +80,8 @@ const kernelDroppedNote = `                 The kernel writes at most 10 lines o
 //   - The "No kernel log" lines are left out if the tool read a kernel log
 //     of every node.
 //   - The "Kernel dropped" lines come after the "No kernel log" lines.
-//     They are left out if the kernel wrote every line about failed I/O.
-//     See kernelDropped.
+//     They are left out if the kernel did not say that it dropped lines
+//     about failed I/O or about a filesystem. See kernelDropped.
 //   - A * after the time marks an event that has OutOfOrder set.
 //
 // Text leaves out the file, line number, and raw log line. JSON has them.
@@ -174,6 +179,10 @@ func numberOrDash(number *int) string {
 // A line has the sum of the counts, and the times of the first and the
 // last record. The lines are in the order in which a node and a kind of
 // line first come in the list.
+//
+// Two records are of the same kind if they have the same Lines. Their
+// Name can be different: "EXT4-fs mount" and "EXT4-fs unmount" are one
+// kind of line.
 func kernelDropped(records []timeline.KernelDropped) string {
 	if len(records) == 0 {
 		return ""
@@ -185,13 +194,13 @@ func kernelDropped(records []timeline.KernelDropped) string {
 		first, last time.Time
 	}
 	var totals []*total
-	byNodeAndName := map[[2]string]*total{}
+	byNodeAndLines := map[[2]string]*total{}
 	for _, r := range records {
-		key := [2]string{r.Node, r.Name}
-		sum := byNodeAndName[key]
+		key := [2]string{r.Node, r.Lines}
+		sum := byNodeAndLines[key]
 		if sum == nil {
 			sum = &total{node: r.Node, lines: r.Lines, first: r.Time, last: r.Time}
-			byNodeAndName[key] = sum
+			byNodeAndLines[key] = sum
 			totals = append(totals, sum)
 		}
 		sum.count += r.Count

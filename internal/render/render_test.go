@@ -212,21 +212,28 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 
 // The text has one "Kernel dropped" line for each node and each kind of
 // line, with the sum of the counts. The lines come after the nodes without
-// a kernel log, also when the kernel events are hidden.
+// a kernel log, also when the kernel events are hidden. The reports about
+// ext4 mount lines and about ext4 unmount lines are one kind of line.
 func TestTextKernelDropped(t *testing.T) {
 	const want = `
 No kernel log:  node-3 (no system log)
 
 Kernel dropped:  node-1  I/O error lines               252  reported 2026-11-25T07:40:05.000Z to 2026-11-25T07:49:55.500Z
                  node-1  I/O requeued or failed lines  7    reported 2026-11-25T07:40:05.100Z
+                 node-1  ext4 mount or unmount lines   5    reported 2026-11-25T07:41:00.000Z to 2026-11-25T07:42:00.000Z
                  node-2  I/O error lines               1    reported 2026-11-25T09:15:00.000Z
 
-                 The kernel writes at most 10 lines of one kind in 5 seconds, and drops
-                 the rest. The number is for all disks of the node: the dropped lines
-                 can be about another volume, or about a disk that Longhorn does not use.
-                 The kernel dropped the lines before the reported time. The real number
-                 can be higher. "I/O requeued or failed" stands for the events
-                 "I/O requeued" and "I/O failed".
+                 The kernel limits how many lines of one kind it writes in a short time,
+                 and drops the rest. The number is for the whole node: the dropped lines
+                 can be about another volume, or about a disk or a filesystem that
+                 Longhorn does not use. The kernel dropped the lines before the reported
+                 time. The real number can be higher.
+
+                 "I/O requeued or failed" stands for the events "I/O requeued" and
+                 "I/O failed". "ext4 message" lines are all ext4 lines that are not
+                 errors or warnings; the events "mounted", "unmounting", "re-mounted",
+                 and "read-only" are among them. The kernel can report a dropped ext4
+                 mount or unmount line as "ext4 mount or unmount" or as "ext4 message".
 
 TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 `
@@ -236,6 +243,8 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	tl.KernelDropped = []timeline.KernelDropped{
 		{Time: at("07:40:05"), Node: "node-1", Name: "blk_print_req_error", Lines: "I/O error", Count: 12},
 		{Time: at("07:40:05.1"), Node: "node-1", Name: "nvme_ns_head_submit_bio", Lines: "I/O requeued or failed", Count: 7},
+		{Time: at("07:41:00"), Node: "node-1", Name: "EXT4-fs mount", Lines: "ext4 mount or unmount", Count: 2},
+		{Time: at("07:42:00"), Node: "node-1", Name: "EXT4-fs unmount", Lines: "ext4 mount or unmount", Count: 3},
 		{Time: at("07:49:55.5"), Node: "node-1", Name: "blk_print_req_error", Lines: "I/O error", Count: 240},
 		{Time: at("09:15:00"), Node: "node-2", Name: "blk_print_req_error", Lines: "I/O error", Count: 1},
 	}

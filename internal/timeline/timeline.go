@@ -40,9 +40,9 @@ type Timeline struct {
 	NodesWithoutKernelLog []NodeWithoutLog `json:"nodesWithoutKernelLog"`
 
 	// KernelDropped lists the times when the kernel said that it did not
-	// write some lines about failed I/O. The events of those lines are
-	// not in the timeline, so the timeline shows fewer I/O errors than
-	// there were.
+	// write some lines about failed I/O or about a filesystem. The events
+	// of those lines are not in the timeline, so the timeline shows fewer
+	// events than there were.
 	//
 	// The list is in the order of the nodes, and for each node in the
 	// order of the lines in its system log. ShowOnly does not change it.
@@ -52,21 +52,22 @@ type Timeline struct {
 }
 
 // KernelDropped is one line of a system log where the kernel says that it
-// did not write some lines about failed I/O.
+// did not write some lines about failed I/O or about a filesystem.
 //
 // The kernel does not say which devices the lines were about. The count is
-// for all block devices of the node, so the lines can be about another
-// volume, or about a disk that Longhorn does not use. See
-// kernel.ParseDropped for the other limits of the count.
+// for the whole node, so the lines can be about another volume, or about a
+// disk or a filesystem that Longhorn does not use. See kernel.ParseDropped
+// for the other limits of the count.
 type KernelDropped struct {
 	// Time is when the kernel wrote the line, in UTC. The kernel dropped
 	// the lines before this time.
 	Time time.Time `json:"time"`
 	Node string    `json:"node"` // node that wrote the line
 
-	// Name is the text before "callbacks suppressed" in the line. It is
-	// the name of the kernel function that writes the dropped lines, for
-	// example blk_print_req_error.
+	// Name is the text before "callbacks suppressed" in the line. For
+	// the lines about failed I/O it is the name of the kernel function
+	// that writes them, for example blk_print_req_error. For the lines
+	// of a filesystem it is a fixed text, for example "EXT4-fs error".
 	Name  string `json:"name"`
 	Lines string `json:"lines"` // which lines they are, in the words of the events, for example "I/O error"
 	Count int    `json:"count"` // number of lines that the kernel did not write; the real number can be higher
@@ -262,8 +263,8 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 // of the volume, in the order of the files and lines.
 //
 // It also returns the lines where the kernel says that it did not write
-// some lines about failed I/O, in the same order. These lines are about
-// the node, and not about the volume.
+// some lines about failed I/O or about a filesystem, in the same order.
+// These lines are about the node, and not about the volume.
 func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, []KernelDropped, error) {
 	notLinked, fromOtherPrograms := 0, 0
 	logs := LogSource{
