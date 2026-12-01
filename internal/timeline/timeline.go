@@ -155,9 +155,8 @@ type LogSource struct {
 	// "About the volume" depends on the kind of log:
 	//   - manager: the line has the name of the volume or of one of its
 	//     objects.
-	//   - im: the same as for manager. Only the lines about a
-	//     device-mapper device of the volume are events so far, so this
-	//     number is high.
+	//   - im: the same as for manager. Only a few kinds of lines are
+	//     events so far, so this number is high.
 	//   - kernel: the line is about an NVMe device of the volume. The
 	//     lines of other programs in the system log are not part of this
 	//     number. See LinesFromOtherPrograms.
@@ -365,13 +364,14 @@ type instanceManagerLogs struct {
 // events of the volume, and the device-mapper devices that the
 // instance-managers created.
 //
-// Only the lines about a device-mapper device of the volume are events so
-// far. See instancemanager.DMTracker. Every other line that mentions the
-// volume is a line left out.
+// The events are from two places. The lines about a device-mapper device
+// of the volume are read in order. See instancemanager.DMTracker. The
+// other events are the lines in the patterns of instancemanager.Match.
+// Every other line that mentions the volume is a line left out.
 //
 // A pod log whose node is not known gives no device-mapper devices and no
-// events, because the device names of a node mean nothing on another
-// node. Its lines still count as lines left out.
+// events about them, because the device names of a node mean nothing on
+// another node. Its other events have no node.
 func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManagerLogs, error) {
 	result := instanceManagerLogs{
 		logs:          LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}},
@@ -417,17 +417,22 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 		}
 
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
-			if tracker != nil {
-				if entry, parsed := instancemanager.Parse(line.Text); parsed {
+			if entry, parsed := instancemanager.Parse(line.Text); parsed {
+				e, ok := event.Event{}, false
+				if tracker != nil {
 					// The tracker must see the lines of all volumes. It
 					// returns an event for a device of any volume.
-					e, ok := tracker.Add(entry, line.File, line.Number)
-					if ok && e.Fields["target"] == v.Name {
-						// Add does not know where the line came from.
-						e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
-						result.events = append(result.events, e)
-						return nil
-					}
+					e, ok = tracker.Add(entry, line.File, line.Number)
+					ok = ok && e.Fields["target"] == v.Name
+				}
+				if !ok {
+					e, ok = instancemanager.Match(entry, v)
+				}
+				if ok {
+					// Add and Match do not know where the line came from.
+					e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
+					result.events = append(result.events, e)
+					return nil
 				}
 			}
 			if v.MentionedIn(line.Text) {

@@ -529,6 +529,69 @@ func describeDevices(devices []DeviceMapperDevice) string {
 	return text
 }
 
+// The instance-manager log has the lines about the restore of a backup.
+// They are events of the engine that restores, also when the node of the
+// log is not known.
+func TestBuildRestoreEvents(t *testing.T) {
+	const (
+		podLog     = "logs/longhorn-system/instance-manager-v2aaa/instance-manager.log"
+		gonePodLog = "logs/longhorn-system/instance-manager-gone/instance-manager.log"
+
+		// The backup was made from res-vol-1. The name of that volume is
+		// in the URL of the backup.
+		backupURL = "nfs://host/store?backup=backup-1&volume=res-vol-1"
+	)
+	started := imLine("07:25:17", "Starting a new full restore for backup "+backupURL, " engineName=vol-1-e-0 volumeName=vol-1")
+	failed := imLine("07:33:57", "Failed to complete backup restore", ` engineName=vol-1-e-0 error="failed to wait for engine restore complete: no space" volumeName=vol-1`)
+	startedAgain := imLine("07:34:03", "Starting a new full restore for backup "+backupURL, " engineName=vol-1-e-0 volumeName=vol-1")
+
+	files := testFiles()
+	files[podsFile] += imPodYAML("instance-manager-v2aaa", "node-1", "v2")
+	files[podLog] = lines(
+		started,
+		imLine("07:25:19", "Waiting for restore to complete", " engineName=vol-1-e-0 volumeName=vol-1"),
+		failed,
+		imLine("07:33:57", "Backup restore complete, tearing down NVMe-TCP frontend", " engineName=vol-1-e-0 volumeName=vol-1"),
+	)
+	files[gonePodLog] = lines(startedAgain)
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []row{
+		{"vol-1", "node-1", logA, 1, ownerLine},
+		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
+		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+		{"vol-1-e-0", "node-1", podLog, 1, started},
+		{"vol-1-e-0", "node-1", podLog, 3, failed},
+		{"vol-1-e-0", "", gonePodLog, 1, startedAgain},
+	}
+	if !slices.Equal(rows(got.Events), want) {
+		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
+	}
+	start := got.Events[3]
+	if start.Source != event.SourceIM || start.Kind != event.KindEngine || start.Type != event.TypeRestore ||
+		start.Fields["to"] != "started" || start.Fields["backup"] != "backup-1" || start.Fields["mode"] != "full" {
+		t.Errorf("event = %+v, want an im event \"started\" of a full restore of backup-1 on an engine", start)
+	}
+
+	// Two more lines mention vol-1 and are not events.
+	if imLogs := got.LogSources[2]; imLogs.Events != 3 || imLogs.LinesLeftOut != 2 {
+		t.Errorf("im logs: %d events, %d lines left out; want 3 and 2", imLogs.Events, imLogs.LinesLeftOut)
+	}
+
+	// The lines name res-vol-1 only in the URL of the backup. They are
+	// not events of res-vol-1.
+	other, err := Build(openBundle(t, files), "res-vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imLogs := other.LogSources[2]; imLogs.Events != 0 {
+		t.Errorf("res-vol-1: %d im events, want 0", imLogs.Events)
+	}
+}
+
 func TestBuildUnknownVolume(t *testing.T) {
 	_, err := Build(openBundle(t, testFiles()), "vol-2")
 	if err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) {
