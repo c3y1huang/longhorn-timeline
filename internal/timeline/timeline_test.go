@@ -858,10 +858,63 @@ func TestBuildSPDKLines(t *testing.T) {
 	}
 }
 
+// vol-2 is not in the YAML, and no log line mentions it. That is most
+// likely a typing mistake, so it is an error.
 func TestBuildUnknownVolume(t *testing.T) {
 	_, err := Build(openBundle(t, testFiles()), "vol-2")
-	if err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) {
-		t.Errorf("Build() error = %v, want it to say that vol-2 is not in the bundle", err)
+	if err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) || !strings.Contains(err.Error(), "res-vol-1, vol-1") {
+		t.Errorf("Build() error = %v, want it to say that vol-2 is not in the bundle, and to list the volumes in the YAML", err)
+	}
+}
+
+// The volume was deleted before the bundle was collected: the YAML does
+// not have it and its objects, but the logs have its lines. The timeline
+// is built from the logs alone.
+func TestBuildVolumeNotInYAML(t *testing.T) {
+	const (
+		podLogs  = "logs/longhorn-system/"
+		v1PodLog = podLogs + "instance-manager-v1aaa/instance-manager.log"
+		v2PodLog = podLogs + "instance-manager-v2aaa/instance-manager.log"
+		start    = `level=info msg="Storing process logs at path: /var/log/instances" func=util.SetUpLogger file="log.go:62"`
+	)
+	files := testFiles()
+	files[crDir+"volumes.yaml"] = "items:\n" + itemYAML("res-vol-1", "", "node-1")
+	files[crDir+"engines.yaml"] = "items: []\n"
+	files[crDir+"replicas.yaml"] = "items: []\n"
+	files[podsFile] += imPodYAML("instance-manager-v1aaa", "node-1", "v1") + imPodYAML("instance-manager-v2aaa", "node-1", "v2")
+	files[v1PodLog] = lines(`time="2026-11-25T07:00:00Z" ` + start)
+	files[v2PodLog] = lines(`time="2026-11-25T07:00:01Z" ` + start)
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantObjects := []resolve.Object{{Kind: event.KindVolume, Name: "vol-1", NameOnly: true}}
+	if !got.VolumeNotInYAML || got.DataEngine != "" || !slices.Equal(got.Objects, wantObjects) {
+		t.Errorf("timeline: not in YAML %v, data engine %q, objects %+v; want true, none, and %+v",
+			got.VolumeNotInYAML, got.DataEngine, got.Objects, wantObjects)
+	}
+
+	// The engine is found by the form of its name. vol-1-r-aaa does not
+	// have the form of a replica name, which ends with eight hex digits,
+	// so its line is not an event. It still mentions the volume.
+	want := []row{
+		{"vol-1", "node-1", logA, 1, ownerLine},
+		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+	}
+	if !slices.Equal(rows(got.Events), want) {
+		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
+	}
+
+	// The data engine of the volume is not known, so the list has the
+	// instance-managers of every data engine.
+	day := func(second int) time.Time { return time.Date(2026, 11, 25, 7, 0, second, 0, time.UTC) }
+	wantStarts := []Start{
+		{Time: day(0), Node: "node-1", Source: event.SourceIM, DataEngine: "v1", File: v1PodLog, Line: 1},
+		{Time: day(1), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: v2PodLog, Line: 1},
+	}
+	if !slices.Equal(got.Starts, wantStarts) {
+		t.Errorf("Starts =\n%+v\nwant\n%+v", got.Starts, wantStarts)
 	}
 }
 

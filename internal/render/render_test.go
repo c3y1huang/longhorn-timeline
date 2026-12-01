@@ -237,6 +237,51 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	}
 }
 
+// A volume that is not in the YAML has a warning before the first line.
+// The text does not give a data engine or object counts, because the
+// tool does not know them.
+func TestTextVolumeNotInYAML(t *testing.T) {
+	const want = `Warning:  the volume is not in the YAML of the bundle. Its objects are found by their names.
+          Run "longhorn-timeline list" for the volumes that the YAML has.
+Volume:   vol-1 (data engine unknown, volume not in YAML)
+Objects:  unknown, volume not in YAML
+Events:   0
+` + summary + `
+TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
+`
+	tl := testTimeline(nil)
+	tl.DataEngine, tl.VolumeNotInYAML = "", true
+	tl.Objects = []resolve.Object{{Kind: event.KindVolume, Name: "vol-1", NameOnly: true}}
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != want {
+		t.Errorf("Text() =\n%s\nwant\n%s", got, want)
+	}
+
+	// JSON has the fact, and no data engine.
+	out.Reset()
+	if err := JSON(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	const wantJSON = `{
+  "volume": "vol-1",
+  "volumeNotInYAML": true,
+  "objects": [
+    {
+      "kind": "volume",
+      "name": "vol-1",
+      "node": "",
+      "nameOnly": true
+    }
+  ],
+`
+	if got := out.String(); !strings.HasPrefix(got, wantJSON) {
+		t.Errorf("JSON() =\n%s\nwant it to start with\n%s", got, wantJSON)
+	}
+}
+
 // testDevices is a device-mapper device of vol-1 that was removed and
 // created again.
 func testDevices() []timeline.DeviceMapperDevice {

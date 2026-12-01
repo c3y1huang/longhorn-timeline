@@ -26,6 +26,17 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 const outOfOrderNote = "* The time is earlier than a previous event from the same log file."
 
 const (
+	// notInYAML stands for the data engine and for the object counts of
+	// a volume that is not in the YAML of the bundle.
+	notInYAML = "unknown, volume not in YAML"
+
+	// notInYAMLWarning is the first lines of the text for such a volume.
+	notInYAMLWarning = `Warning:  the volume is not in the YAML of the bundle. Its objects are found by their names.
+          Run "longhorn-timeline list" for the volumes that the YAML has.
+`
+)
+
+const (
 	// longValue is the length from which Text shortens a field value,
 	// in characters. An error that wraps other errors can have a
 	// thousand characters.
@@ -133,6 +144,9 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //	2026-11-25T07:25:11.287Z  node-2  manager  replica  vol-1-r-aaa  state: stopped -> running
 //
 // It applies these rules:
+//   - A volume that is not in the YAML of the bundle has a "Warning"
+//     before the first line. Its data engine and its object counts are
+//     "unknown, volume not in YAML". See timeline.Timeline.
 //   - The "Devices" lines have the device-mapper devices of the volume,
 //     one on each line. A device with no "to" has no end in the logs.
 //     After the end is why the device ended: "(removing)", "(replaced)",
@@ -180,8 +194,15 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		logLines += max(e.Count, 1)
 	}
 
-	volume := t.Volume
-	if t.DataEngine != "" {
+	volume, objects, warning := t.Volume, objectCounts(t.Objects), ""
+	switch {
+	case t.VolumeNotInYAML:
+		// A count of 0 would be a claim. The YAML is what has the
+		// objects and the data engine of a volume.
+		volume += " (data engine " + notInYAML + ")"
+		objects = notInYAML
+		warning = notInYAMLWarning
+	case t.DataEngine != "":
 		volume += " (data engine " + t.DataEngine + ")"
 	}
 	events := strconv.Itoa(len(t.Events))
@@ -198,8 +219,8 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 			hidden += fmt.Sprintf("Hidden:   %d %s events\n", logs.Events, logs.Source)
 		}
 	}
-	if _, err := fmt.Fprintf(w, "Volume:   %s\nObjects:  %s\n%sEvents:   %s\n%s\n",
-		volume, objectCounts(t.Objects), devices, events, hidden); err != nil {
+	if _, err := fmt.Fprintf(w, "%sVolume:   %s\nObjects:  %s\n%sEvents:   %s\n%s\n",
+		warning, volume, objects, devices, events, hidden); err != nil {
 		return err
 	}
 

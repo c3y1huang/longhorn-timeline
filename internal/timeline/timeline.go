@@ -3,6 +3,7 @@ package timeline
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -22,8 +23,22 @@ import (
 // Timeline is the events of one volume in order, together with what they
 // were built from.
 type Timeline struct {
-	Volume     string `json:"volume"`     // volume name
-	DataEngine string `json:"dataEngine"` // v1 or v2
+	Volume string `json:"volume"` // volume name
+
+	// DataEngine is the data engine of the volume, v1 or v2. It is left
+	// out if the bundle does not say it.
+	DataEngine string `json:"dataEngine,omitempty"`
+
+	// VolumeNotInYAML says that the YAML of the bundle does not have the
+	// volume, for example because it was deleted before the bundle was
+	// collected. The timeline is then built from the logs alone:
+	//   - DataEngine is not known.
+	//   - Objects has only the volume. It does not say how many engines,
+	//     engine frontends, and replicas the volume had. The events name
+	//     the ones that the logs have.
+	//   - The engines, engine frontends, and replicas are found by the
+	//     form of their names. See resolve.Find.
+	VolumeNotInYAML bool `json:"volumeNotInYAML,omitempty"`
 
 	// Objects lists the volume and its engines, engine frontends, and
 	// replicas, as they were when the bundle was collected.
@@ -110,6 +125,11 @@ type Start struct {
 	// one instance-manager for each data engine. The list has the
 	// spdk_tgt processes only for a volume of the v2 data engine: the
 	// other volumes do not use spdk_tgt.
+	//
+	// If the data engine of the volume is not known, the list has the
+	// instance-managers of every data engine, and the spdk_tgt
+	// processes. A start that is hidden is worse than a start that the
+	// volume did not see.
 	//
 	// The list does not say why a process started. It has
 	// every start that the logs have, also the first one after Longhorn
@@ -322,7 +342,9 @@ var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.Sour
 //  8. Put the events in order.
 //  9. Make one event of each run of equal events. See event.Collapse.
 //
-// Build returns an error if the volume is not in the bundle.
+// Build returns an error if the volume is not in the bundle: the YAML does
+// not have it, and no log line mentions it. A volume that only the logs
+// have gets a timeline with VolumeNotInYAML set.
 //
 // The lists in the result are never nil, so that they print as an empty
 // list in JSON.
@@ -346,6 +368,10 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	spdkLogs, spdkEvents, spdkStarts, err := readSPDKLogs(b, v)
 	if err != nil {
 		return nil, err
+	}
+	logSources := []LogSource{managerLogs, kernelLogs, instanceManager.logs, spdkLogs}
+	if v.NotInYAML && !mentioned(logSources) {
+		return nil, notInBundle(b, volumeName)
 	}
 	withoutKernelLog, err := nodesWithoutKernelLog(b, kernelLogs.Files)
 	if err != nil {
@@ -375,15 +401,49 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	return &Timeline{
 		Volume:                v.Name,
 		DataEngine:            v.DataEngine,
+		VolumeNotInYAML:       v.NotInYAML,
 		Objects:               v.Objects,
 		DeviceMapperDevices:   devices,
-		LogSources:            []LogSource{managerLogs, kernelLogs, instanceManager.logs, spdkLogs},
+		LogSources:            logSources,
 		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
 		KernelDropped:         kernelDropped,
 		Starts:                starts,
 		Events:                events,
 	}, nil
+}
+
+// mentioned reports whether a line of any log is about the volume: an
+// event, a line left out, or a line of another program in a system log.
+func mentioned(logSources []LogSource) bool {
+	for _, logs := range logSources {
+		if logs.Events > 0 || logs.LinesLeftOut > 0 {
+			return true
+		}
+		if logs.LinesFromOtherPrograms != nil && *logs.LinesFromOtherPrograms > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// notInBundle returns the error for a volume that the YAML does not have
+// and that no log line mentions. That is most likely a typing mistake, so
+// the error lists the volumes that the YAML has.
+func notInBundle(b *bundle.Bundle, volumeName string) error {
+	volumes, err := resolve.Volumes(b)
+	if err != nil {
+		return err
+	}
+	inYAML := "none"
+	if len(volumes) > 0 {
+		names := make([]string, len(volumes))
+		for i, volume := range volumes {
+			names[i] = volume.Name
+		}
+		inYAML = strings.Join(names, ", ")
+	}
+	return fmt.Errorf("volume %q is not in the bundle: the YAML does not have it, and no log line mentions it; volumes in the YAML: %s", volumeName, inYAML)
 }
 
 // ShowOnly removes the events that do not come from the given log sources.
@@ -495,8 +555,8 @@ type instanceManagerLogs struct {
 //
 // The tool reads the logs of the instance-managers of every data engine.
 // A start is in the result only if the instance-manager can have the
-// volume: its data engine is the data engine of the volume, or is not
-// known.
+// volume: its data engine is the data engine of the volume, or one of
+// the two is not known.
 func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManagerLogs, error) {
 	result := instanceManagerLogs{
 		logs:          LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}},
@@ -546,7 +606,7 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 			if entry, parsed := instancemanager.Parse(line.Text); parsed {
 				last = later(last, entry.Time)
 				if instancemanager.IsStart(entry) {
-					if file.DataEngine == "" || file.DataEngine == v.DataEngine {
+					if file.DataEngine == "" || v.DataEngine == "" || file.DataEngine == v.DataEngine {
 						result.starts = append(result.starts, Start{
 							Time: entry.Time, Node: file.Node, Source: event.SourceIM, DataEngine: file.DataEngine,
 							File: line.File, Line: line.Number,
@@ -750,7 +810,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 			}
 			last = later(last, spdkLine.Time)
 			if spdk.IsStart(spdkLine) {
-				if v.DataEngine == spdk.DataEngine {
+				if v.DataEngine == "" || v.DataEngine == spdk.DataEngine {
 					starts = append(starts, Start{
 						Time: spdkLine.Time, Node: file.Node, Source: event.SourceSPDK,
 						File: line.File, Line: line.Number,

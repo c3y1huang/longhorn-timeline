@@ -3,7 +3,6 @@ package resolve
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
@@ -66,7 +65,15 @@ type Object struct {
 // Volume is a Longhorn volume together with its objects.
 type Volume struct {
 	Name       string // volume name
-	DataEngine string // v1 or v2
+	DataEngine string // v1 or v2; empty if the bundle does not say
+
+	// NotInYAML says that the YAML of the bundle does not have the
+	// volume, for example because it was deleted before the bundle was
+	// collected. The volume is then known by its name only: it has no
+	// data engine, and Objects has only the volume itself. Find still
+	// recognizes its engines, engine frontends, and replicas by their
+	// names.
+	NotInYAML bool
 
 	// Objects lists the volume first, then its engines, engine frontends,
 	// and replicas. Within each kind, the objects are sorted by name.
@@ -79,7 +86,10 @@ type Volume struct {
 // when the bundle was collected, so an object that was deleted earlier is
 // not in the result. Use Find to recognize such an object by its name.
 //
-// Resolve returns an error if the volume is not in the bundle.
+// A volume that is not in the YAML is not an error: the logs can still
+// have its lines. Resolve returns it with NotInYAML set. The caller must
+// find out whether the logs mention the name at all, because a name with
+// a typing mistake looks the same here.
 func Resolve(b *bundle.Bundle, volumeName string) (*Volume, error) {
 	volumes, err := readItems(b, "volumes.yaml")
 	if err != nil {
@@ -87,7 +97,11 @@ func Resolve(b *bundle.Bundle, volumeName string) (*Volume, error) {
 	}
 	i := slices.IndexFunc(volumes, func(it item) bool { return it.Metadata.Name == volumeName })
 	if i < 0 {
-		return nil, fmt.Errorf("volume %q is not in the bundle; volumes in the bundle: %s", volumeName, names(volumes))
+		return &Volume{
+			Name:      volumeName,
+			NotInYAML: true,
+			Objects:   []Object{{Kind: event.KindVolume, Name: volumeName, NameOnly: true}},
+		}, nil
 	}
 
 	v := &Volume{
@@ -235,15 +249,4 @@ func readItems(b *bundle.Bundle, file string) ([]item, error) {
 		return nil, err
 	}
 	return list.Items, nil
-}
-
-func names(items []item) string {
-	if len(items) == 0 {
-		return "none"
-	}
-	all := make([]string, len(items))
-	for i, it := range items {
-		all[i] = it.Metadata.Name
-	}
-	return strings.Join(all, ", ")
 }

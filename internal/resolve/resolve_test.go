@@ -60,10 +60,33 @@ func TestResolveWithoutEngineFrontendFile(t *testing.T) {
 	}
 }
 
-func TestResolveUnknownVolume(t *testing.T) {
-	_, err := Resolve(openBundle(t, testFiles()), "vol-2")
-	if err == nil || !strings.Contains(err.Error(), "vol-1, res-vol-1") {
-		t.Errorf("Resolve() error = %v, want it to list the volumes in the bundle", err)
+// A volume that is not in the YAML is known by its name only. Its objects
+// are still found by their names.
+func TestResolveVolumeNotInYAML(t *testing.T) {
+	v, err := Resolve(openBundle(t, testFiles()), "vol-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Object{{Kind: event.KindVolume, Name: "vol-2", NameOnly: true}}
+	if v.Name != "vol-2" || !v.NotInYAML || v.DataEngine != "" || !slices.Equal(v.Objects, want) {
+		t.Errorf("volume = %+v, want vol-2, not in the YAML, with no data engine and with the objects %+v", v, want)
+	}
+
+	wantEngine := Object{Kind: event.KindEngine, Name: "vol-2-e-0", NameOnly: true}
+	if got, ok := v.Find("vol-2-e-0"); !ok || got != wantEngine {
+		t.Errorf("Find(vol-2-e-0) = %+v, %v, want %+v, true", got, ok, wantEngine)
+	}
+	if got, ok := v.Find("vol-1-e-0"); ok {
+		t.Errorf("Find(vol-1-e-0) = %+v, true; want false for the engine of another volume", got)
+	}
+
+	// A volume that is in the YAML does not have the mark.
+	inYAML, err := Resolve(openBundle(t, testFiles()), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inYAML.NotInYAML {
+		t.Error("vol-1 has NotInYAML set, but it is in the YAML")
 	}
 }
 

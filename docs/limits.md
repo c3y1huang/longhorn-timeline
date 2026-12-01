@@ -29,6 +29,8 @@ limit.
 
 | Limit | Effect on the timeline | What would lift it |
 |---|---|---|
+| A volume that is not in the YAML of the bundle, for example because it was deleted before the bundle was collected. | The tool builds the timeline from the logs alone, and says so. It does not know the data engine, the node of an object, or how many objects the volume had. It finds an engine, an engine frontend, and a replica by the form of the name only. | Nothing in the tool: the bundle does not have the YAML. |
+| A volume name that the YAML does not have is an error only if no log line mentions it. A mention is a whole word. | A wrong name that is also an ordinary word in the logs, such as `volume`, gives a timeline with no events and a high LEFT OUT count, and not an error. | A stricter test for a mention. |
 | The logs of a node end at different times. The pod logs end when the bundle is collected, and the files on a node end a little later. | After the log of a source ends on a node, the timeline has no rows from it, whatever happened. The LOGS END column has the time of the last line. It does not say why the log ends there: a program that wrote nothing also has an early last line. | Nothing in the tool: the bundle does not have the lines. |
 | Volumes with erasure coding. The spdk_tgt lines name parts such as `shard-vol-1-0` and `vol-1-ec`. | These lines are not linked to the volume. In one bundle that is about 1300 lines of one volume. | A rule for these names in `resolve.ObjectInName`. |
 | spdk_tgt lines in a pod log. The tool reads only `spdk_tgt.log` of each node. | A node without that file has no spdk events. | Read the pod log of the instance-manager, and cut off the time that the container runtime writes in front of each line. |
