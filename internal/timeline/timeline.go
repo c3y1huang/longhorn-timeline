@@ -2,6 +2,7 @@
 package timeline
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -60,7 +61,51 @@ type Timeline struct {
 	// order of the lines in its system log. ShowOnly does not change it.
 	KernelDropped []KernelDropped `json:"kernelDropped"`
 
+	// Starts lists the times when a node booted, and when an
+	// instance-manager process started. They are about a node, and not
+	// about the volume, so they are not in Events. But they explain
+	// events: a boot removes every device of the node, and an
+	// instance-manager that starts has lost its engines, engine
+	// frontends, and replicas.
+	//
+	// The list is in the order of the nodes, and for each node in the
+	// order of time. So the instance-manager that starts after a boot
+	// comes after that boot. ShowOnly does not change the list.
+	Starts []Start `json:"starts"`
+
 	Events []event.Event `json:"events"`
+}
+
+// Start is one line of a log that says that something on a node started.
+type Start struct {
+	Time time.Time `json:"time"` // time on the line, in UTC
+	Node string    `json:"node"` // node of the log; empty for a pod log whose node is not known
+
+	// Source says what started. It is the log source of the line:
+	//   - kernel: the node booted. The line is the first line that the
+	//     kernel writes after a boot.
+	//   - im: an instance-manager process started. The line is the first
+	//     line that the process writes. See instancemanager.IsStart.
+	//
+	// The list has the instance-managers of the data engine of the
+	// volume, and the ones whose data engine is not known. A node has
+	// one instance-manager for each data engine.
+	//
+	// The list does not say why an instance-manager started. It has
+	// every start that the logs have, also the first one after Longhorn
+	// was installed. A node file has the starts of the processes before
+	// the last one, but a pod log starts with its container, so an
+	// instance-manager that has only a pod log shows its last start
+	// only.
+	Source event.Source `json:"source"`
+
+	// DataEngine is the data engine of the instance-manager, v1 or v2.
+	// It is empty for a boot, and for an instance-manager whose data
+	// engine is not known.
+	DataEngine string `json:"dataEngine,omitempty"`
+
+	File string `json:"file"` // path of the log file in the bundle
+	Line int    `json:"line"` // line number in File
 }
 
 // DeviceMapperDevice says that a device-mapper device of a node was the
@@ -248,7 +293,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	kernelLogs, kernelEvents, kernelDropped, err := readKernelLogs(b, v, instanceManager.devicesByNode)
+	kernelLogs, kernelEvents, kernelDropped, boots, err := readKernelLogs(b, v, instanceManager.devicesByNode)
 	if err != nil {
 		return nil, err
 	}
@@ -269,6 +314,13 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	events = append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...)
 	event.Sort(events)
 
+	// The sort keeps two starts of a node with the same time in the
+	// order: boot, then instance-manager.
+	starts := append(append([]Start{}, boots...), instanceManager.starts...)
+	slices.SortStableFunc(starts, func(x, y Start) int {
+		return cmp.Or(cmp.Compare(x.Node, y.Node), x.Time.Compare(y.Time))
+	})
+
 	return &Timeline{
 		Volume:                v.Name,
 		DataEngine:            v.DataEngine,
@@ -278,6 +330,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
 		KernelDropped:         kernelDropped,
+		Starts:                starts,
 		Events:                events,
 	}, nil
 }
@@ -286,8 +339,9 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 //
 // It sets ShownSources to the given sources, in the order of Sources and
 // without duplicates. LogSources, DeviceMapperDevices,
-// NodesWithoutKernelLog, and KernelDropped do not change: they still say
-// what the tool read, including the number of events that are now hidden.
+// NodesWithoutKernelLog, KernelDropped, and Starts do not change: they
+// still say what the tool read, including the number of events that are
+// now hidden.
 func (t *Timeline) ShowOnly(sources []event.Source) {
 	t.ShownSources = []event.Source{}
 	for _, s := range Sources {
@@ -358,11 +412,15 @@ type instanceManagerLogs struct {
 	// devicesByNode has the device-mapper devices of all volumes, for the
 	// kernel.Tracker of each node.
 	devicesByNode map[string][]kernel.DeviceMapperDevice
+
+	// starts are the starts of the instance-managers, in the order of
+	// the files and lines. See Start.
+	starts []Start
 }
 
 // readInstanceManagerLogs reads the instance-manager logs. It returns the
-// events of the volume, and the device-mapper devices that the
-// instance-managers created.
+// events of the volume, the device-mapper devices that the
+// instance-managers created, and the starts of the instance-managers.
 //
 // The events are from two places. The lines about a device-mapper device
 // of the volume are read in order. See instancemanager.DMTracker. The
@@ -372,6 +430,11 @@ type instanceManagerLogs struct {
 // A pod log whose node is not known gives no device-mapper devices and no
 // events about them, because the device names of a node mean nothing on
 // another node. Its other events have no node.
+//
+// The tool reads the logs of the instance-managers of every data engine.
+// A start is in the result only if the instance-manager can have the
+// volume: its data engine is the data engine of the volume, or is not
+// known.
 func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManagerLogs, error) {
 	result := instanceManagerLogs{
 		logs:          LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}},
@@ -418,6 +481,15 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			if entry, parsed := instancemanager.Parse(line.Text); parsed {
+				if instancemanager.IsStart(entry) {
+					if file.DataEngine == "" || file.DataEngine == v.DataEngine {
+						result.starts = append(result.starts, Start{
+							Time: entry.Time, Node: file.Node, Source: event.SourceIM, DataEngine: file.DataEngine,
+							File: line.File, Line: line.Number,
+						})
+					}
+					return nil
+				}
 				e, ok := event.Event{}, false
 				if tracker != nil {
 					// The tracker must see the lines of all volumes. It
@@ -474,8 +546,9 @@ func volumeDevice(d instancemanager.DMDevice, check *SubsystemCheck) DeviceMappe
 //
 // It also returns the lines where the kernel says that it did not write
 // some lines about failed I/O or about a filesystem, in the same order.
-// These lines are about the node, and not about the volume.
-func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map[string][]kernel.DeviceMapperDevice) (LogSource, []event.Event, []KernelDropped, error) {
+// These lines are about the node, and not about the volume. The boots of
+// the nodes are the last result, in the same order.
+func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map[string][]kernel.DeviceMapperDevice) (LogSource, []event.Event, []KernelDropped, []Start, error) {
 	notLinked, fromOtherPrograms := 0, 0
 	logs := LogSource{
 		Logs:                   source.Logs{Source: event.SourceKernel, Files: []source.LogFile{}},
@@ -484,10 +557,11 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 	}
 	files, err := kernel.LogFiles(b)
 	if err != nil {
-		return logs, nil, nil, err
+		return logs, nil, nil, nil, err
 	}
 
 	var events []event.Event
+	var boots []Start
 	dropped := []KernelDropped{}
 	var tracker *kernel.Tracker
 	node := ""
@@ -528,6 +602,14 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 					})
 					return nil
 				}
+				// The tracker must see the boot too: a boot removes
+				// every device.
+				if kernel.IsBoot(kernelLine.Message) {
+					boots = append(boots, Start{
+						Time: kernelLine.Time, Node: file.Node, Source: event.SourceKernel,
+						File: line.File, Line: line.Number,
+					})
+				}
 				e, result := tracker.Match(kernelLine)
 				switch result {
 				case kernel.ResultEvent:
@@ -543,11 +625,11 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 			return nil
 		})
 		if err != nil {
-			return logs, nil, nil, err
+			return logs, nil, nil, nil, err
 		}
 	}
 	logs.Events = len(events)
-	return logs, events, dropped, nil
+	return logs, events, dropped, boots, nil
 }
 
 // hasKernelLog reports whether the tool read a system log file of the

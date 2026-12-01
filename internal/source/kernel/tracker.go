@@ -96,6 +96,12 @@ func NewTracker(v *resolve.Volume) *Tracker {
 // after a boot.
 const bootMessage = "Linux version "
 
+// IsBoot reports whether the message of a kernel line is the first message
+// that the kernel writes after a boot of the node.
+func IsBoot(message string) bool {
+	return strings.HasPrefix(message, bootMessage)
+}
+
 // deviceMessage matches a kernel message that starts with the name of an
 // NVMe device. It has two groups: the device name, and the text after it.
 var deviceMessage = regexp.MustCompile(`^nvme (nvme\d+): (.*)$`)
@@ -170,7 +176,7 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 	// A boot removes every device, but the kernel does not write a line
 	// for each one. It also removes every device-mapper device. See
 	// deviceMapperName.
-	if strings.HasPrefix(line.Message, bootMessage) {
+	if IsBoot(line.Message) {
 		clear(t.devices)
 		t.lastBoot = line.Time
 		return event.Event{}, ResultNone

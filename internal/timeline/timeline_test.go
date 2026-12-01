@@ -592,6 +592,86 @@ func TestBuildRestoreEvents(t *testing.T) {
 	}
 }
 
+// The logs have a boot of node-1, and the starts of four
+// instance-managers. The list has them by node and time, so the
+// instance-manager that starts after the boot comes after the boot. They
+// are not events.
+func TestBuildStarts(t *testing.T) {
+	const (
+		podLogs     = "logs/longhorn-system/"
+		v1PodLog    = podLogs + "instance-manager-v1aaa/instance-manager.log"
+		node2PodLog = podLogs + "instance-manager-v2bbb/instance-manager.log"
+		gonePodLog  = podLogs + "instance-manager-gone/instance-manager.log"
+		nodeFile    = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log"
+
+		boot = `2026-11-25T07:10:00.000000+00:00 node-1 kernel: [    T0] Linux version 6.12.0-160000.40-default (geeko@buildhost)`
+	)
+	// The first line of an instance-manager process. It does not have
+	// the prefix of the other lines.
+	start := func(clock string) string {
+		return `time="2026-11-25T` + clock + `Z" level=info msg="Storing process logs at path: /var/log/instances" func=util.SetUpLogger file="log.go:62"`
+	}
+
+	files := testFiles()
+	files[podsFile] += imPodYAML("instance-manager-v1aaa", "node-1", "v1") +
+		imPodYAML("instance-manager-v2bbb", "node-2", "v2")
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		"logs/messages": lines(boot),
+		// The node file has the lines of two processes.
+		"logs/instance-manager-v2.log": lines(
+			"warning: GOCOVERDIR not set, no coverage data emitted",
+			start("07:00:00"),
+			imLine("07:00:01", "Start watching instances", ""),
+			"warning: GOCOVERDIR not set, no coverage data emitted",
+			start("07:10:11.5"),
+		),
+	})
+	// vol-1 has the data engine v2. This instance-manager cannot have it.
+	files[v1PodLog] = lines("2026-11-25T07:10:10.000000000Z " + start("07:10:10"))
+	files[node2PodLog] = lines("2026-11-25T06:00:00.000000000Z " + start("06:00:00"))
+	// The pod is not in pods.yaml, so its node and its data engine are
+	// not known.
+	files[gonePodLog] = lines(start("07:05:00"))
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	day := func(hour, minute, second, millisecond int) time.Time {
+		return time.Date(2026, 11, 25, hour, minute, second, millisecond*1000000, time.UTC)
+	}
+	want := []Start{
+		{Time: day(7, 5, 0, 0), Source: event.SourceIM, File: gonePodLog, Line: 1},
+		{Time: day(7, 0, 0, 0), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: nodeFile, Line: 2},
+		{Time: day(7, 10, 0, 0), Node: "node-1", Source: event.SourceKernel, File: messages, Line: 1},
+		{Time: day(7, 10, 11, 500), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: nodeFile, Line: 5},
+		{Time: day(6, 0, 0, 0), Node: "node-2", Source: event.SourceIM, DataEngine: "v2", File: node2PodLog, Line: 1},
+	}
+	if !slices.Equal(got.Starts, want) {
+		t.Errorf("Starts =\n%+v\nwant\n%+v", got.Starts, want)
+	}
+
+	// The timeline has the events of the longhorn-manager logs only.
+	wantEvents := []row{
+		{"vol-1", "node-1", logA, 1, ownerLine},
+		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
+		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+	}
+	if !slices.Equal(rows(got.Events), wantEvents) {
+		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), wantEvents)
+	}
+	if kernelLogs, imLogs := got.LogSources[1], got.LogSources[2]; kernelLogs.LinesLeftOut != 0 || imLogs.LinesLeftOut != 0 {
+		t.Errorf("lines left out: kernel %d, im %d; want 0 and 0", kernelLogs.LinesLeftOut, imLogs.LinesLeftOut)
+	}
+
+	// ShowOnly does not change the list.
+	got.ShowOnly([]event.Source{event.SourceManager})
+	if !slices.Equal(got.Starts, want) {
+		t.Errorf("Starts after ShowOnly =\n%+v\nwant\n%+v", got.Starts, want)
+	}
+}
+
 func TestBuildUnknownVolume(t *testing.T) {
 	_, err := Build(openBundle(t, testFiles()), "vol-2")
 	if err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) {
@@ -619,6 +699,9 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 	}
 	if got.DeviceMapperDevices == nil || len(got.DeviceMapperDevices) != 0 {
 		t.Errorf("DeviceMapperDevices = %#v, want an empty list that is not nil", got.DeviceMapperDevices)
+	}
+	if got.Starts == nil || len(got.Starts) != 0 {
+		t.Errorf("Starts = %#v, want an empty list that is not nil", got.Starts)
 	}
 }
 

@@ -48,6 +48,7 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 		ShownSources:          []event.Source{event.SourceManager, event.SourceKernel},
 		NodesWithoutKernelLog: []timeline.NodeWithoutLog{},
 		KernelDropped:         []timeline.KernelDropped{},
+		Starts:                []timeline.Start{},
 		Events:                events,
 	}
 }
@@ -366,6 +367,78 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	}
 }
 
+// The "Started" lines have the boots of the nodes and the starts of the
+// instance-managers, in the order of the list. They come after the nodes
+// without a kernel log, also when the kernel events are hidden. An
+// instance-manager whose data engine is not known has no data engine, and
+// one whose node is not known has no node.
+func TestTextStarted(t *testing.T) {
+	const want = `
+No kernel log:  node-3 (no system log)
+
+Started:                im      2026-11-25T07:05:00.000Z
+                node-1  kernel  2026-11-25T07:10:00.000Z
+                node-1  im v2   2026-11-25T07:10:11.500Z
+                node-2  im v2   2026-11-25T06:00:00.000Z
+
+TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
+`
+	tl := testTimeline(nil)
+	tl.ShownSources = []event.Source{event.SourceManager}
+	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{{Node: "node-3", Reason: "no system log"}}
+	tl.Starts = []timeline.Start{
+		{Time: at("07:05:00"), Source: event.SourceIM},
+		{Time: at("07:10:00"), Node: "node-1", Source: event.SourceKernel},
+		{Time: at("07:10:11.5"), Node: "node-1", Source: event.SourceIM, DataEngine: "v2"},
+		{Time: at("06:00:00"), Node: "node-2", Source: event.SourceIM, DataEngine: "v2"},
+	}
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("Text() =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
+// A boot has no data engine in JSON.
+func TestJSONStarts(t *testing.T) {
+	const want = `
+  "kernelDropped": [],
+  "starts": [
+    {
+      "time": "2026-11-25T07:10:00Z",
+      "node": "node-1",
+      "source": "kernel",
+      "file": "nodes/node-1.zip/node-1/logs/messages",
+      "line": 2748
+    },
+    {
+      "time": "2026-11-25T07:10:11.5Z",
+      "node": "node-1",
+      "source": "im",
+      "dataEngine": "v2",
+      "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
+      "line": 106
+    }
+  ],
+  "events": []
+}
+`
+	tl := testTimeline([]event.Event{})
+	tl.Starts = []timeline.Start{
+		{Time: at("07:10:00"), Node: "node-1", Source: event.SourceKernel, File: "nodes/node-1.zip/node-1/logs/messages", Line: 2748},
+		{Time: at("07:10:11.5"), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: "nodes/node-1.zip/node-1/logs/instance-manager-v2.log", Line: 106},
+	}
+	var out bytes.Buffer
+	if err := JSON(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("JSON() =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
 func TestTextShowsTimeInUTC(t *testing.T) {
 	e := testEvents()[0]
 	e.Time = e.Time.In(time.FixedZone("UTC+8", 8*60*60))
@@ -464,6 +537,7 @@ func TestJSON(t *testing.T) {
   ],
   "nodesWithoutKernelLog": [],
   "kernelDropped": [],
+  "starts": [],
   "events": [
     {
       "time": "2026-11-25T07:25:12.5Z",
@@ -545,6 +619,7 @@ func TestJSONKernelDropped(t *testing.T) {
       "raw": "2026-11-25T07:40:05+00:00 node-1 kernel: blk_print_req_error: 12 callbacks suppressed"
     }
   ],
+  "starts": [],
   "events": []
 }
 `
@@ -637,6 +712,7 @@ func TestJSONRareCountsAndNodes(t *testing.T) {
     }
   ],
   "kernelDropped": [],
+  "starts": [],
   "events": []
 }
 `
