@@ -199,7 +199,7 @@ func testDevices() []timeline.DeviceMapperDevice {
 				Time: at("07:25:17.562909383"), File: file, Line: 209, Controller: "nvme1", Namespace: "nvme1n1",
 				SubsystemCheck: &timeline.SubsystemCheck{Result: timeline.SubsystemAgrees, KernelSubsystem: "nvme1"},
 			},
-			End: &timeline.LogPosition{Time: at("07:33:57.89181728"), File: file, Line: 292},
+			End: &timeline.LogPosition{Time: at("07:33:57.89181728"), File: file, Line: 292, Reason: timeline.EndRemoved},
 		},
 		{
 			// A device on a ublk device has no check.
@@ -211,12 +211,13 @@ func testDevices() []timeline.DeviceMapperDevice {
 
 // The device-mapper devices of the volume are between the objects and the
 // events, also when the kernel events are hidden. A device with no end has
-// no "to". A device where the check of the subsystem agrees, and a device
-// with no check, have nothing after the times.
+// no "to". A device with an end says why it ended. A device where the
+// check of the subsystem agrees, and a device with no check, have nothing
+// more after the times.
 func TestTextDeviceMapperDevices(t *testing.T) {
 	const want = `Volume:   vol-1 (data engine v2)
 Objects:  engines: 1, engine frontends: 0, replicas: 1
-Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z
+Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z (removed)
           dm-1 on node-1, from 2026-11-25T07:34:03.559Z
 Events:   0
 Hidden:   0 kernel events
@@ -235,11 +236,12 @@ Hidden:   0 kernel events
 }
 
 // A device that the tool could not check ends with the reason. A device
-// where the two logs disagree has a warning after the device lines.
+// where the two logs disagree has a warning after the device lines. A
+// device that ended in a boot of the node says so.
 func TestTextSubsystemCheck(t *testing.T) {
 	const want = `Volume:   vol-1 (data engine v2)
 Objects:  engines: 1, engine frontends: 0, replicas: 1
-Devices:  dm-0 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z
+Devices:  dm-0 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z (node booted)
           dm-0 on node-1, from 2026-11-25T07:34:03.559Z
           dm-3 on node-2, from 2026-11-25T07:40:00.000Z (subsystem not checked: no kernel log of the node)
 Warning:  the kernel log and the instance-manager log disagree about nvme2 on node-1: the tool
@@ -255,7 +257,7 @@ Events:   0
 				Time: at("07:25:17.562909383"), Controller: "nvme1", Namespace: "nvme1n1",
 				SubsystemCheck: &timeline.SubsystemCheck{Result: timeline.SubsystemAgrees, KernelSubsystem: "nvme1"},
 			},
-			End: &timeline.LogPosition{Time: at("07:33:57.89181728")},
+			End: &timeline.LogPosition{Time: at("07:33:57.89181728"), Reason: timeline.EndBoot},
 		},
 		{
 			Node: "node-1", Device: "dm-0", Name: "vol-1",
@@ -660,7 +662,8 @@ func TestJSONDeviceMapperDevices(t *testing.T) {
       "end": {
         "time": "2026-11-25T07:33:57.89181728Z",
         "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
-        "line": 292
+        "line": 292,
+        "reason": "removed"
       }
     },
     {

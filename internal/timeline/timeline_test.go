@@ -496,7 +496,7 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 				Time: day(7, 24, 39), File: oldNodeFile, Line: 1, Controller: "nvme1", Namespace: "nvme1n1",
 				SubsystemCheck: &SubsystemCheck{Result: SubsystemAgrees, KernelSubsystem: "nvme1"},
 			},
-			End: &LogPosition{Time: day(7, 30, 0), File: nodeFile, Line: 5},
+			End: &LogPosition{Time: day(7, 30, 0), File: nodeFile, Line: 5, Reason: EndRemoved},
 		},
 		{
 			Node: "node-2", Device: "dm-3", Name: "vol-1",
@@ -589,6 +589,64 @@ func TestBuildRestoreEvents(t *testing.T) {
 	}
 	if imLogs := other.LogSources[2]; imLogs.Events != 0 {
 		t.Errorf("res-vol-1: %d im events, want 0", imLogs.Events)
+	}
+}
+
+// node-1 boots while the first device of vol-1 is there. The
+// instance-manager log has no line for the boot: it only shows that
+// another volume got the same device number later. The device ends at the
+// boot. The device that vol-1 gets after the boot has no end.
+func TestBuildDeviceEndsAtBoot(t *testing.T) {
+	const (
+		nodeFile = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log"
+		boot     = `2026-11-25T07:10:00.000000+00:00 node-1 kernel: [    T0] Linux version 6.12.0-160000.40-default (geeko@buildhost)`
+	)
+	files := testFiles()
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		"logs/messages": lines(kernelConnect, boot),
+		"logs/instance-manager-v2.log": lines(
+			creatingDMDevice("07:00:00", "vol-1"),
+			creatingDeviceNode("07:00:01", "vol-1", "254:0"),
+			creatingDMDevice("07:12:00", "res-vol-1"),
+			creatingDeviceNode("07:12:01", "res-vol-1", "254:0"),
+			creatingDMDevice("07:15:00", "vol-1"),
+			creatingDeviceNode("07:15:01", "vol-1", "254:1"),
+		),
+	})
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.DeviceMapperDevices) != 2 {
+		t.Fatalf("DeviceMapperDevices =\n%s\nwant two devices", describeDevices(got.DeviceMapperDevices))
+	}
+	first, second := got.DeviceMapperDevices[0], got.DeviceMapperDevices[1]
+	wantEnd := LogPosition{Time: time.Date(2026, 11, 25, 7, 10, 0, 0, time.UTC), File: messages, Line: 2, Reason: EndBoot}
+	if first.Device != "dm-0" || first.End == nil || *first.End != wantEnd {
+		t.Errorf("first device =\n%s\nwant dm-0 with the end %+v", describeDevices(got.DeviceMapperDevices[:1]), wantEnd)
+	}
+	if second.Device != "dm-1" || second.End != nil {
+		t.Errorf("second device =\n%s\nwant dm-1 with no end", describeDevices(got.DeviceMapperDevices[1:]))
+	}
+
+	// Without the system log, the tool does not know about the boot. The
+	// first device then ends where the other volume got its number.
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		"logs/instance-manager-v2.log": lines(
+			creatingDMDevice("07:00:00", "vol-1"),
+			creatingDeviceNode("07:00:01", "vol-1", "254:0"),
+			creatingDMDevice("07:12:00", "res-vol-1"),
+			creatingDeviceNode("07:12:01", "res-vol-1", "254:0"),
+		),
+	})
+	got, err = Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd = LogPosition{Time: time.Date(2026, 11, 25, 7, 12, 0, 0, time.UTC), File: nodeFile, Line: 3, Reason: EndReplaced}
+	if len(got.DeviceMapperDevices) != 1 || got.DeviceMapperDevices[0].End == nil || *got.DeviceMapperDevices[0].End != wantEnd {
+		t.Errorf("DeviceMapperDevices =\n%s\nwant one device with the end %+v", describeDevices(got.DeviceMapperDevices), wantEnd)
 	}
 }
 

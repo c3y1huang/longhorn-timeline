@@ -218,7 +218,7 @@ func TestDMTracker(t *testing.T) {
 	)
 	checkDMDevices(t, got, []DMDevice{
 		{Node: "node-1", Device: "dm-0", Name: volume, Start: at("07:24:39", 1), ControllerAtStart: "nvme0", NamespaceAtStart: "nvme0n1"},
-		{Node: "node-1", Device: "dm-1", Name: restored, Start: at("07:25:17", 9), End: at("07:33:57", 11), ControllerAtStart: "nvme1", NamespaceAtStart: "nvme1n1"},
+		{Node: "node-1", Device: "dm-1", Name: restored, Start: at("07:25:17", 9), End: at("07:33:57", 11), EndReason: EndRemoved, ControllerAtStart: "nvme1", NamespaceAtStart: "nvme1n1"},
 		{Node: "node-1", Device: "dm-1", Name: restored, Start: at("07:34:03", 12), ControllerAtStart: "nvme2", NamespaceAtStart: "nvme1n1"},
 	})
 }
@@ -251,7 +251,7 @@ func TestDMTrackerBusyLineAfterNewDevice(t *testing.T) {
 		dmLine("07:30:00", dmDeviceStillBusy, nameField("vol-1")),
 	)
 	checkDMDevices(t, got, []DMDevice{
-		{Node: "node-1", Device: "dm-0", Name: "vol-1", Start: at("07:00:00", 1), End: at("07:10:00", 3), ControllerAtStart: "nvme0", NamespaceAtStart: "nvme0n1"},
+		{Node: "node-1", Device: "dm-0", Name: "vol-1", Start: at("07:00:00", 1), End: at("07:10:00", 3), EndReason: EndRemoved, ControllerAtStart: "nvme0", NamespaceAtStart: "nvme0n1"},
 		{Node: "node-1", Device: "dm-0", Name: "vol-2", Start: at("07:20:00", 4), ControllerAtStart: "nvme1", NamespaceAtStart: "nvme1n1"},
 	})
 }
@@ -268,8 +268,8 @@ func TestDMTrackerNewDeviceEndsOldDevice(t *testing.T) {
 		deviceNodeLine("07:20:00", "vol-2", "254:3"), // the name of the device before
 	)
 	checkDMDevices(t, got, []DMDevice{
-		{Node: "node-1", Device: "dm-0", Name: "vol-1", Start: at("07:00:00", 1), End: at("07:10:00", 3), ControllerAtStart: "nvme0", NamespaceAtStart: "nvme0n1"},
-		{Node: "node-1", Device: "dm-0", Name: "vol-2", Start: at("07:10:00", 3), End: at("07:20:00", 5), ControllerAtStart: "nvme1", NamespaceAtStart: "nvme1n1"},
+		{Node: "node-1", Device: "dm-0", Name: "vol-1", Start: at("07:00:00", 1), End: at("07:10:00", 3), EndReason: EndReplaced, ControllerAtStart: "nvme0", NamespaceAtStart: "nvme0n1"},
+		{Node: "node-1", Device: "dm-0", Name: "vol-2", Start: at("07:10:00", 3), End: at("07:20:00", 5), EndReason: EndReplaced, ControllerAtStart: "nvme1", NamespaceAtStart: "nvme1n1"},
 		{Node: "node-1", Device: "dm-3", Name: "vol-2", Start: at("07:20:00", 5), ControllerAtStart: "nvme2", NamespaceAtStart: "nvme2n1"},
 	})
 }

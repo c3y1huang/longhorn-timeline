@@ -42,6 +42,10 @@ type DMDevice struct {
 	// there at the end of the log.
 	End LogPosition
 
+	// EndReason says which of the two End is: EndRemoved or EndReplaced.
+	// It is empty if End is zero.
+	EndReason string
+
 	// ControllerAtStart and NamespaceAtStart are the NVMe controller and
 	// the NVMe block device under the device when it was created, for
 	// example nvme0 and nvme0n1. The instance-manager can put another
@@ -54,6 +58,16 @@ type DMDevice struct {
 	// which one it is. A ublk device has no NVMe controller.
 	Ublk bool
 }
+
+// The values of DMDevice.EndReason.
+const (
+	// EndRemoved: the instance-manager began to remove the device.
+	EndRemoved = "removed"
+
+	// EndReplaced: a new device started with the same name or with the
+	// same number, and the log has no line that removes this one.
+	EndReplaced = "replaced"
+)
 
 // The messages that the instance-manager writes about a device-mapper
 // device. Each line has the name of the device in the field name.
@@ -219,7 +233,7 @@ func (t *DMTracker) Add(entry logline.Entry, file string, line int) (event.Event
 		e, ok := t.deviceEvent(entry, name, "removing")
 		delete(t.waiting, name)
 		if i, present := t.present[name]; present {
-			t.devices[i].End = at
+			t.devices[i].End, t.devices[i].EndReason = at, EndRemoved
 			delete(t.present, name)
 			t.removing[name] = i
 		}
@@ -231,7 +245,7 @@ func (t *DMTracker) Add(entry logline.Entry, file string, line int) (event.Event
 			e.Fields["error"] = entry.Fields["error"]
 		}
 		if i, removing := t.removing[name]; removing {
-			t.devices[i].End = LogPosition{}
+			t.devices[i].End, t.devices[i].EndReason = LogPosition{}, ""
 			t.present[name] = i
 			delete(t.removing, name)
 		}
@@ -294,7 +308,7 @@ func (t *DMTracker) start(device DMDevice) {
 	}
 	for name, i := range t.present {
 		if replaces(i) {
-			t.devices[i].End = device.Start
+			t.devices[i].End, t.devices[i].EndReason = device.Start, EndReplaced
 			delete(t.present, name)
 		}
 	}

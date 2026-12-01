@@ -123,24 +123,43 @@ type DeviceMapperDevice struct {
 	// device.
 	Start LogPosition `json:"start"`
 
-	// End is the line that ended the time of the device: the line where
-	// the instance-manager began to remove it, or the Start of the
-	// device that took its place.
+	// End is the line that ended the time of the device. End.Reason says
+	// which line it is:
+	//   - "removed": the line where the instance-manager began to remove
+	//     the device.
+	//   - "replaced": the Start of the device that took its place. The
+	//     instance-manager log has no line that removes this device.
+	//   - "boot": the first line that the kernel wrote after a boot of
+	//     the node. A boot removes every device-mapper device, and the
+	//     instance-manager log has no line for it. The device was gone a
+	//     short time before this line.
 	//
-	// End is nil if the instance-manager logs have no end of the device.
-	// That does not mean that the device was still there when the bundle
-	// was collected: a boot of the node removes the device, and the
-	// instance-manager log has no line for a boot. The tool does not link
-	// a kernel line after a boot to such a device.
+	// A boot ends a device only if the tool read the system log of the
+	// node. Without that log, a device that went away in a boot has a
+	// later end, or no end.
+	//
+	// End is nil if the logs have no end of the device. That does not
+	// mean that the device was still there when the bundle was collected.
 	End *LogPosition `json:"end,omitempty"`
 }
 
-// LogPosition is a line of an instance-manager log about a device-mapper
-// device.
+// The values of LogPosition.Reason for the end of a device-mapper device.
+const (
+	EndRemoved  = instancemanager.EndRemoved
+	EndReplaced = instancemanager.EndReplaced
+	EndBoot     = "boot"
+)
+
+// LogPosition is a line of a log about a device-mapper device. It is a
+// line of an instance-manager log, or the line of a boot in a system log.
 type LogPosition struct {
 	Time time.Time `json:"time"` // time on the line, in UTC
 	File string    `json:"file"` // path of the log file in the bundle
 	Line int       `json:"line"` // line number in File
+
+	// Reason says why the device ended. Only the end of a device has it.
+	// See DeviceMapperDevice.End.
+	Reason string `json:"reason,omitempty"`
 
 	// Controller and Namespace are the NVMe controller and the NVMe block
 	// device that the line names, for example nvme0 and nvme0n1. Only
@@ -307,7 +326,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	devices := []DeviceMapperDevice{}
 	for _, d := range instanceManager.volumeDevices {
 		check := checkSubsystem(d, v.Name, kernelEvents, hasKernelLog(kernelLogs.Files, d.Node))
-		devices = append(devices, volumeDevice(d, check))
+		devices = append(devices, endAtBoot(volumeDevice(d, check), boots))
 	}
 
 	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events))
@@ -533,7 +552,27 @@ func volumeDevice(d instancemanager.DMDevice, check *SubsystemCheck) DeviceMappe
 		},
 	}
 	if !d.End.Time.IsZero() {
-		device.End = &LogPosition{Time: d.End.Time, File: d.End.File, Line: d.End.Line}
+		device.End = &LogPosition{Time: d.End.Time, File: d.End.File, Line: d.End.Line, Reason: d.EndReason}
+	}
+	return device
+}
+
+// endAtBoot ends the device at the first boot of its node that came while
+// the device was there. A boot removes every device-mapper device, and the
+// instance-manager log has no line for it.
+//
+// boots are the boots of all nodes, for each node in the order of time.
+// The device does not change if its node has no boot between its start
+// and its end.
+func endAtBoot(device DeviceMapperDevice, boots []Start) DeviceMapperDevice {
+	for _, boot := range boots {
+		if boot.Node != device.Node || !boot.Time.After(device.Start.Time) {
+			continue
+		}
+		if device.End == nil || boot.Time.Before(device.End.Time) {
+			device.End = &LogPosition{Time: boot.Time, File: boot.File, Line: boot.Line, Reason: EndBoot}
+		}
+		break
 	}
 	return device
 }
