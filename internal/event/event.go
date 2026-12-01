@@ -52,6 +52,9 @@ const (
 	// TypeConnection is about the connection between spdk_tgt and an
 	// NVMe target. See spdk.Match.
 	TypeConnection Type = "connection"
+
+	// TypeExpansion is about a change of the size of a volume.
+	TypeExpansion Type = "expansion"
 )
 
 // Event is one state change, together with the log line it came from.

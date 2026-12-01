@@ -721,6 +721,167 @@ func TestMatchLifecycleNoEvent(t *testing.T) {
 	}
 }
 
+// The lines "started", "completed", and "failed" of the engine frontend,
+// and "started" by backend-reset, "completed", and "failed" of the engine,
+// are from a support bundle of Longhorn v1.14.0-dev, with shorter names
+// and fewer fields. The other lines are from the source of
+// longhorn-spdk-engine.
+//
+// The engine frontend and the engine write the same "Succeeded to expand"
+// message. The line with engineFrontendName is an event of the engine
+// frontend, and the line without it is an event of the engine.
+func TestMatchExpansion(t *testing.T) {
+	const (
+		noDevice     = `failed to get raid bdev vol-1-e-0 during backend-reset expand: No such device`
+		replicaError = "replica vol-1-r-bbb: no space left"
+	)
+	sizes := func(to string) map[string]string {
+		return map[string]string{"to": to, "fromSize": "1073741824", "size": "2147483648"}
+	}
+	withError := func(fields map[string]string, err string) map[string]string {
+		fields["error"] = err
+		return fields
+	}
+	tests := []struct {
+		name       string
+		line       string
+		wantKind   event.Kind
+		wantObject string
+		wantFields map[string]string
+	}{
+		{
+			name:     "frontend started",
+			line:     frontendLine("vol-1-ef-0", "info", "Expanding engine frontend", " specSize=1073741824"),
+			wantKind: event.KindEngineFrontend, wantObject: "vol-1-ef-0",
+			wantFields: map[string]string{"to": "started"},
+		},
+		{
+			name:     "frontend completed",
+			line:     frontendLine("vol-1-ef-0", "info", "Succeeded to expand from size 1073741824 to 2147483648", ""),
+			wantKind: event.KindEngineFrontend, wantObject: "vol-1-ef-0",
+			wantFields: sizes("completed"),
+		},
+		{
+			name:     "frontend failed",
+			line:     frontendLine("vol-1-ef-0", "error", "Engine vol-1-ef-0 failed to expand from size 1073741824 to 2147483648", ` error="`+noDevice+`"`),
+			wantKind: event.KindEngineFrontend, wantObject: "vol-1-ef-0",
+			wantFields: withError(sizes("failed"), noDevice),
+		},
+		{
+			name:     "frontend completed with replica failures",
+			line:     frontendLine("vol-1-ef-0", "warning", "Expanded from size 1073741824 to 2147483648, but some replicas failed: "+replicaError, ""),
+			wantKind: event.KindEngineFrontend, wantObject: "vol-1-ef-0",
+			wantFields: withError(sizes("completed with replica failures"), replicaError),
+		},
+		{
+			name:     "frontend partly failed",
+			line:     frontendLine("vol-1-ef-0", "error", "Partially failed to expand from size 1073741824 to 2147483648; keeping engine frontend size at 1073741824: "+replicaError, ""),
+			wantKind: event.KindEngineFrontend, wantObject: "vol-1-ef-0",
+			wantFields: withError(sizes("partly failed"), replicaError),
+		},
+		{
+			name:     "frontend failed after the backend expanded",
+			line:     frontendLine("vol-1-ef-0", "error", "Expanded from size 1073741824 to 2147483648 but encountered post-expansion error", ` error="failed to reload device mapper"`),
+			wantKind: event.KindEngineFrontend, wantObject: "vol-1-ef-0",
+			wantFields: withError(sizes("failed after backend expanded"), "failed to reload device mapper"),
+		},
+
+		{
+			name:     "engine started without tearing down",
+			line:     modeLine("vol-1-e-0", "info", "Expanding engine from size 1073741824 to 2147483648 without tearing down raid bdev", ""),
+			wantKind: event.KindEngine, wantObject: "vol-1-e-0",
+			wantFields: sizes("started"),
+		},
+		{
+			name:     "engine started by backend-reset",
+			line:     modeLine("vol-1-e-0", "info", "Expanding engine via backend-reset raid1 resize from size 1073741824 to 2147483648", ""),
+			wantKind: event.KindEngine, wantObject: "vol-1-e-0",
+			wantFields: sizes("started"),
+		},
+		{
+			name:     "engine completed",
+			line:     modeLine("vol-1-e-0", "info", "Succeeded to expand from size 1073741824 to 2147483648", ""),
+			wantKind: event.KindEngine, wantObject: "vol-1-e-0",
+			wantFields: sizes("completed"),
+		},
+		{
+			name:     "engine failed",
+			line:     modeLine("vol-1-e-0", "error", "Engine vol-1-e-0 failed to expand", ` error="`+noDevice+`"`),
+			wantKind: event.KindEngine, wantObject: "vol-1-e-0",
+			wantFields: map[string]string{"to": "failed", "error": noDevice},
+		},
+		{
+			name:     "engine completed with replica failures",
+			line:     modeLine("vol-1-e-0", "warning", "Expanded from size 1073741824 to 2147483648, but some replicas failed and were removed from the raid bdev: "+replicaError, ""),
+			wantKind: event.KindEngine, wantObject: "vol-1-e-0",
+			wantFields: withError(sizes("completed with replica failures"), replicaError),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			got, ok := Match(entry, vol1())
+			if !ok {
+				t.Fatalf("Match(%q) = false, want an event", tt.line)
+			}
+			if got.Kind != tt.wantKind || got.Object != tt.wantObject || !maps.Equal(got.Fields, tt.wantFields) {
+				t.Errorf("event = %s %s with fields %v, want %s %s with fields %v",
+					got.Kind, got.Object, got.Fields, tt.wantKind, tt.wantObject, tt.wantFields)
+			}
+			if !got.Time.Equal(entry.Time) || got.Source != event.SourceIM || got.Type != event.TypeExpansion || got.InferredFields != nil {
+				t.Errorf("event = %+v, want the time of the line, source im, type expansion, and no inferred fields", got)
+			}
+		})
+	}
+}
+
+func TestMatchExpansionNoEvent(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+	}{
+		// The engine frontend writes two lines for one failure. The
+		// second one has the name of the engine in a log field too, but
+		// it is not an event of the engine.
+		{"second line of a frontend failure", frontendLine("vol-1-ef-0", "error", "Engine vol-1-ef-0 failed to expand", ` error="no such device"`)},
+
+		// Both write this line after the line of the failure.
+		{"frontend line after a failure", frontendLine("vol-1-ef-0", "info", "Failed to expand from size 1073741824 to 2147483648", "")},
+		{"engine line after a failure", modeLine("vol-1-e-0", "info", "Failed to expand from size 1073741824 to 2147483648", "")},
+
+		// The engine of the line is the engine of vol-1, but the engine
+		// frontend is not.
+		{"engine frontend of another volume", frontendLine("vol-2-ef-0", "info", "Succeeded to expand from size 1073741824 to 2147483648", "")},
+		{"engine of another volume", modeLine("vol-2-e-0", "info", "Succeeded to expand from size 1073741824 to 2147483648", "")},
+
+		// The lines in the list say the same.
+		{"volume expanding", modeLine("vol-1-e-0", "info", "Expanding volume to size 2147483648", "")},
+		{"engine expanded, from the frontend", frontendLine("vol-1-ef-0", "info", "Expanding engine completed", "")},
+
+		// The check before an expansion.
+		{"precheck", modeLine("vol-1-e-0", "info", "Prechecking engine expansion", "")},
+		{"precheck result", modeLine("vol-1-e-0", "info", "Engine precheck expansion result: requireExpansion=true", "")},
+		{"nothing to expand", modeLine("vol-1-e-0", "info", "Replicas already at requested size 1073741824, skipping expansion", "")},
+
+		// A part of a volume with erasure coding.
+		{"shard", modeLine("vol-1-e-0", "info", "Expanding shard to size 2147483648", "")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			if e, ok := Match(entry, vol1()); ok {
+				t.Errorf("Match(%q) = %+v, want no event", tt.line, e)
+			}
+		})
+	}
+}
+
 // An engine frontend and an engine write the same message. The list has a
 // pattern for each, and the pattern of the engine frontend is first. A
 // line of the engine has no engineFrontendName, so Match goes on to the

@@ -58,6 +58,11 @@ type pattern struct {
 	// copyFields are log fields that the event gets too, with the same
 	// name, if the line has them.
 	copyFields []string
+
+	// noEvent says that the line is not an event. The pattern is in the
+	// list so that no later pattern takes the line: a later pattern has
+	// the same message for another kind of object.
+	noEvent bool
 }
 
 // objectFields are the log fields that can have the name of the program
@@ -280,6 +285,53 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 // lines for a failure are from the source of longhorn-spdk-engine,
 // v1.14.0-dev.
 //
+// # Expansion of a volume
+//
+// To make a volume larger, the instance-manager tells the engine frontend
+// to expand. The engine frontend tells the engine, and the engine makes
+// its replicas and its own device larger. Both write a line at the start
+// and at the end. The lines of an expansion that fails look like this:
+//
+//	msg="Expanding engine frontend" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0
+//	msg="Expanding engine via backend-reset raid1 resize from size 1073741824 to 2147483648" engineName=vol-1-e-0
+//	msg="Engine vol-1-e-0 failed to expand" engineName=vol-1-e-0 error="failed to get raid bdev ..."
+//	msg="Engine vol-1-ef-0 failed to expand from size 1073741824 to 2147483648" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0 error="..."
+//
+// The event is an event of the engine frontend or of the engine, with
+// the type "expansion". The fields "fromSize" and "size" are the old and
+// the new size in bytes, if the line has them. The values are:
+//   - "started". The engine has two ways to expand, with a line for each.
+//   - "completed".
+//   - "failed".
+//   - "completed with replica failures": the size changed, but not on
+//     every replica. The engine took the replicas that failed out.
+//   - "partly failed", of an engine frontend: the engine did not expand
+//     in full, and the engine frontend keeps its old size.
+//   - "failed after backend expanded", of an engine frontend: the engine
+//     has the new size, but a step of the engine frontend after that
+//     failed.
+//
+// The engine frontend and the engine write the same message for
+// "completed". See the order of the patterns below.
+//
+// Some lines about an expansion are not in the list:
+//   - "Failed to expand from size ... to ...", at the level info. Both
+//     write it after the line of the failure, which has the error.
+//   - "Engine vol-1-ef-0 failed to expand", the second line that the
+//     engine frontend writes for one failure. It has a pattern with
+//     noEvent, so that the pattern of the engine does not take it.
+//   - "Expanding volume to size ..." and "Expanding engine completed".
+//     The lines in the list say the same.
+//   - The lines of the check before an expansion, such as "Prechecking
+//     engine expansion". The engine writes them every few seconds.
+//   - The lines about the parts of a volume with erasure coding, such as
+//     "Expanding shard to size ...".
+//
+// The lines "started", "completed", and "failed" of the engine frontend,
+// and "started" by backend-reset, "completed", and "failed" of the
+// engine, are tested against a real log. The other lines are from the
+// source of longhorn-spdk-engine, v1.14.0-dev.
+//
 // # Order of the patterns
 //
 // Match uses the first pattern that fits the line. Two kinds of objects
@@ -442,6 +494,83 @@ var patterns = []pattern{
 		eventType:   event.TypeLifecycle,
 		to:          "delete failed",
 	},
+
+	// The patterns of the engine frontend are first. See the order of
+	// the patterns above.
+	{
+		message:     regexp.MustCompile(`^Expanding engine frontend$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeExpansion,
+		to:          "started",
+	},
+	{
+		message:     regexp.MustCompile(`^Succeeded to expand from size (?P<fromSize>\d+) to (?P<size>\d+)$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeExpansion,
+		to:          "completed",
+	},
+	{
+		message:     regexp.MustCompile(`^Engine \S+ failed to expand from size (?P<fromSize>\d+) to (?P<size>\d+)$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeExpansion,
+		to:          "failed",
+	},
+	{
+		// The engine frontend writes this line after the "failed"
+		// line, about the same failure.
+		message:     regexp.MustCompile(`^Engine \S+ failed to expand$`),
+		objectField: "engineFrontendName",
+		noEvent:     true,
+	},
+	{
+		message:     regexp.MustCompile(`^Expanded from size (?P<fromSize>\d+) to (?P<size>\d+), but some replicas failed: (?P<error>.*)$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeExpansion,
+		to:          "completed with replica failures",
+	},
+	{
+		message:     regexp.MustCompile(`^Partially failed to expand from size (?P<fromSize>\d+) to (?P<size>\d+); keeping engine frontend size at \d+: (?P<error>.*)$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeExpansion,
+		to:          "partly failed",
+	},
+	{
+		message:     regexp.MustCompile(`^Expanded from size (?P<fromSize>\d+) to (?P<size>\d+) but encountered post-expansion error$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeExpansion,
+		to:          "failed after backend expanded",
+	},
+
+	{
+		message:     regexp.MustCompile(`^Expanding engine from size (?P<fromSize>\d+) to (?P<size>\d+) without tearing down raid bdev$`),
+		objectField: "engineName",
+		eventType:   event.TypeExpansion,
+		to:          "started",
+	},
+	{
+		message:     regexp.MustCompile(`^Expanding engine via backend-reset raid1 resize from size (?P<fromSize>\d+) to (?P<size>\d+)$`),
+		objectField: "engineName",
+		eventType:   event.TypeExpansion,
+		to:          "started",
+	},
+	{
+		message:     regexp.MustCompile(`^Succeeded to expand from size (?P<fromSize>\d+) to (?P<size>\d+)$`),
+		objectField: "engineName",
+		eventType:   event.TypeExpansion,
+		to:          "completed",
+	},
+	{
+		message:     regexp.MustCompile(`^Engine \S+ failed to expand$`),
+		objectField: "engineName",
+		eventType:   event.TypeExpansion,
+		to:          "failed",
+	},
+	{
+		message:     regexp.MustCompile(`^Expanded from size (?P<fromSize>\d+) to (?P<size>\d+), but some replicas failed and were removed from the raid bdev: (?P<error>.*)$`),
+		objectField: "engineName",
+		eventType:   event.TypeExpansion,
+		to:          "completed with replica failures",
+	},
 }
 
 // modePattern returns the pattern for a message that changes the mode of a
@@ -472,7 +601,8 @@ func modePattern(message string) pattern {
 // The event has the log field "error", if the line has it.
 //
 // Match returns false for a line that gives the same value as the old and
-// the new one: nothing changed.
+// the new one: nothing changed. It also returns false for a line whose
+// pattern has noEvent.
 //
 // Match does not know which file the line came from. The caller must set
 // the node, file, line number, and raw text of the event.
@@ -509,7 +639,7 @@ func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 				object, ok = v.Find(inMessage)
 			}
 		}
-		if !ok {
+		if !ok || p.noEvent {
 			return event.Event{}, false
 		}
 
