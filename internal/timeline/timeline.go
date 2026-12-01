@@ -145,8 +145,9 @@ type DeviceMapperDevice struct {
 
 	// End is the line that ended the time of the device. End.Reason says
 	// which line it is:
-	//   - "removed": the line where the instance-manager began to remove
-	//     the device.
+	//   - "removing": the line where the instance-manager began to remove
+	//     the device. No line says that the removal worked: see the
+	//     "still busy" event of instancemanager.DMTracker.
 	//   - "replaced": the Start of the device that took its place. The
 	//     instance-manager log has no line that removes this device.
 	//   - "boot": the first line that the kernel wrote after a boot of
@@ -165,7 +166,7 @@ type DeviceMapperDevice struct {
 
 // The values of LogPosition.Reason for the end of a device-mapper device.
 const (
-	EndRemoved  = instancemanager.EndRemoved
+	EndRemoving = instancemanager.EndRemoving
 	EndReplaced = instancemanager.EndReplaced
 	EndBoot     = "boot"
 )

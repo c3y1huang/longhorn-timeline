@@ -96,7 +96,7 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //
 //	Volume:   vol-1 (data engine v2)
 //	Objects:  engines: 1, engine frontends: 1, replicas: 3
-//	Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z (removed)
+//	Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z (removing)
 //	          dm-1 on node-1, from 2026-11-25T07:34:03.559Z
 //	Events:   29
 //
@@ -124,7 +124,7 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 // It applies these rules:
 //   - The "Devices" lines have the device-mapper devices of the volume,
 //     one on each line. A device with no "to" has no end in the logs.
-//     After the end is why the device ended: "(removed)", "(replaced)",
+//     After the end is why the device ended: "(removing)", "(replaced)",
 //     or "(node booted)". See timeline.DeviceMapperDevice. The lines are
 //     left out if the volume has no such device.
 //   - A device line says nothing about the check of the subsystem when the
@@ -468,7 +468,7 @@ func quoteIfNeeded(value string) string {
 //	    {"node": "node-1", "device": "dm-1", "name": "vol-1",
 //	     "start": {"time": "2026-11-25T07:25:17.562909383Z", "file": "...", "line": 209, "controller": "nvme1", "namespace": "nvme1n1",
 //	               "subsystemCheck": {"result": "agrees", "kernelSubsystem": "nvme1"}},
-//	     "end": {"time": "2026-11-25T07:33:57.89181728Z", "file": "...", "line": 292, "reason": "removed"}}
+//	     "end": {"time": "2026-11-25T07:33:57.89181728Z", "file": "...", "line": 292, "reason": "removing"}}
 //	  ],
 //	  "logSources": [
 //	    {"source": "manager", "files": [{"path": "...", "node": "node-1"}], "events": 21, "linesLeftOut": 60},

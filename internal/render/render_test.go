@@ -248,7 +248,7 @@ func testDevices() []timeline.DeviceMapperDevice {
 				Time: at("07:25:17.562909383"), File: file, Line: 209, Controller: "nvme1", Namespace: "nvme1n1",
 				SubsystemCheck: &timeline.SubsystemCheck{Result: timeline.SubsystemAgrees, KernelSubsystem: "nvme1"},
 			},
-			End: &timeline.LogPosition{Time: at("07:33:57.89181728"), File: file, Line: 292, Reason: timeline.EndRemoved},
+			End: &timeline.LogPosition{Time: at("07:33:57.89181728"), File: file, Line: 292, Reason: timeline.EndRemoving},
 		},
 		{
 			// A device on a ublk device has no check.
@@ -266,7 +266,7 @@ func testDevices() []timeline.DeviceMapperDevice {
 func TestTextDeviceMapperDevices(t *testing.T) {
 	const want = `Volume:   vol-1 (data engine v2)
 Objects:  engines: 1, engine frontends: 0, replicas: 1
-Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z (removed)
+Devices:  dm-1 on node-1, from 2026-11-25T07:25:17.562Z to 2026-11-25T07:33:57.891Z (removing)
           dm-1 on node-1, from 2026-11-25T07:34:03.559Z
 Events:   0
 Hidden:   0 kernel events
@@ -755,7 +755,7 @@ func TestJSONDeviceMapperDevices(t *testing.T) {
         "time": "2026-11-25T07:33:57.89181728Z",
         "file": "nodes/node-1.zip/node-1/logs/instance-manager-v2.log",
         "line": 292,
-        "reason": "removed"
+        "reason": "removing"
       }
     },
     {

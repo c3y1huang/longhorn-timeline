@@ -513,7 +513,7 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 				Time: day(7, 24, 39), File: oldNodeFile, Line: 1, Controller: "nvme1", Namespace: "nvme1n1",
 				SubsystemCheck: &SubsystemCheck{Result: SubsystemAgrees, KernelSubsystem: "nvme1"},
 			},
-			End: &LogPosition{Time: day(7, 30, 0), File: nodeFile, Line: 5, Reason: EndRemoved},
+			End: &LogPosition{Time: day(7, 30, 0), File: nodeFile, Line: 5, Reason: EndRemoving},
 		},
 		{
 			Node: "node-2", Device: "dm-3", Name: "vol-1",

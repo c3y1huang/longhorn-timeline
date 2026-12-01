@@ -42,7 +42,7 @@ type DMDevice struct {
 	// there at the end of the log.
 	End LogPosition
 
-	// EndReason says which of the two End is: EndRemoved or EndReplaced.
+	// EndReason says which of the two End is: EndRemoving or EndReplaced.
 	// It is empty if End is zero.
 	EndReason string
 
@@ -61,8 +61,9 @@ type DMDevice struct {
 
 // The values of DMDevice.EndReason.
 const (
-	// EndRemoved: the instance-manager began to remove the device.
-	EndRemoved = "removed"
+	// EndRemoving: the instance-manager began to remove the device. The
+	// log has no line that says that the removal worked.
+	EndRemoving = "removing"
 
 	// EndReplaced: a new device started with the same name or with the
 	// same number, and the log has no line that removes this one.
@@ -233,7 +234,7 @@ func (t *DMTracker) Add(entry logline.Entry, file string, line int) (event.Event
 		e, ok := t.deviceEvent(entry, name, "removing")
 		delete(t.waiting, name)
 		if i, present := t.present[name]; present {
-			t.devices[i].End, t.devices[i].EndReason = at, EndRemoved
+			t.devices[i].End, t.devices[i].EndReason = at, EndRemoving
 			delete(t.present, name)
 			t.removing[name] = i
 		}
