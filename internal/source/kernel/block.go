@@ -96,21 +96,35 @@ func (t *Tracker) blockError(line Line) (event.Event, Result, bool) {
 			}
 		}
 
-		nqn, ok := t.targetOfBlockDevice(device)
-		if !ok {
-			return event.Event{}, ResultNotLinked, true
-		}
-		targetFields, inferred, ok := t.targetFields(nqn)
-		if !ok {
-			return event.Event{}, ResultNone, true
-		}
-		maps.Copy(fields, targetFields)
-
-		e := kernelEvent(line, event.KindBlockDevice, device, fields)
-		e.InferredFields = inferred
-		return e, ResultEvent, true
+		e, result := t.eventOnBlockDevice(line, event.KindBlockDevice, device, fields)
+		return e, result, true
 	}
 	return event.Event{}, ResultNone, false
+}
+
+// eventOnBlockDevice returns an event of the given kind for a line that
+// names an NVMe block device. The block device is the object of the event.
+//
+// It adds the fields "target" and "snapshot" to the given fields, and
+// names them in InferredFields.
+//
+// The Result is ResultEvent if the block device belongs to the volume. It
+// is ResultNotLinked if the tool does not know which target the block
+// device belongs to, and ResultNone if the target is not of the volume.
+func (t *Tracker) eventOnBlockDevice(line Line, kind event.Kind, blockDevice string, fields map[string]string) (event.Event, Result) {
+	nqn, ok := t.targetOfBlockDevice(blockDevice)
+	if !ok {
+		return event.Event{}, ResultNotLinked
+	}
+	targetFields, inferred, ok := t.targetFields(nqn)
+	if !ok {
+		return event.Event{}, ResultNone
+	}
+	maps.Copy(fields, targetFields)
+
+	e := kernelEvent(line, kind, blockDevice, fields)
+	e.InferredFields = inferred
+	return e, ResultEvent
 }
 
 // targetOfBlockDevice returns the NQN of the target that a block device

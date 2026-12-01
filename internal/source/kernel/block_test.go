@@ -121,7 +121,6 @@ func TestTrackerBlockDeviceOtherMessages(t *testing.T) {
 	run(t, append(vol1Connected(),
 		step{message: "block nvme1n1: the capability attribute has been deprecated."},
 		step{message: "nvme1n1: p1 p2 p3"},
-		step{message: "EXT4-fs (nvme1n1p2): mounted filesystem"},
 		step{message: "Buffer I/O error on dev dm-0, logical block 0, async page read"},
 		step{message: "I/O error, dev sda, sector 0 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0"},
 	))

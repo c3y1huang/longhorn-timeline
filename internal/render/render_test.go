@@ -60,7 +60,8 @@ kernel      2      1        0       2         5           6
 
 LEFT OUT        manager: log lines that mention the volume but are not events
                 kernel: lines about a device of the volume that are not events
-NOT LINKED      kernel lines about a device problem; the tool does not know the volume
+NOT LINKED      kernel lines about a device problem or a filesystem; the tool does not
+                know the volume
 OTHER PROGRAMS  system log lines from other programs that mention the volume; the
                 tool reads only kernel lines. Often etcd and kubelet messages.
 `

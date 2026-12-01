@@ -97,9 +97,13 @@ type LogSource struct {
 	//     number. See LinesFromOtherPrograms.
 	LinesLeftOut int `json:"linesLeftOut"`
 
-	// LinesNotLinked is the number of kernel lines that report a problem
-	// with a device, where the tool does not know which volume the device
-	// belongs to. Such a line may or may not be about the volume.
+	// LinesNotLinked is the number of kernel lines that the timeline can
+	// show, where the tool does not know which volume the line is about.
+	// Such a line may or may not be about the volume. It is one of these:
+	//   - A line that reports a problem with a device.
+	//   - A line about a filesystem on a device-mapper device, such as
+	//     dm-0. The kernel log does not say which volume the device
+	//     belongs to.
 	//
 	// It is nil for the longhorn-manager logs, which have no such lines.
 	LinesNotLinked *int `json:"linesNotLinked,omitempty"`

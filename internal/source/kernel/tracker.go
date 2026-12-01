@@ -23,8 +23,9 @@ const (
 	// event, because no pattern matches its message.
 	ResultLeftOut
 
-	// ResultNotLinked is a line that reports a problem with a device, but
-	// the tool does not know which volume the device belongs to.
+	// ResultNotLinked is a line that the timeline can show, but the tool
+	// does not know which volume it is about. The line reports a problem
+	// with a device, or a change of a filesystem.
 	ResultNotLinked
 )
 
@@ -46,7 +47,8 @@ const (
 //
 // Tracker also knows the subsystem of each device. See subsystemOf. With
 // it, Tracker finds the lines about failed I/O on a block device of the
-// volume. See blockErrors.
+// volume, and the lines about a filesystem on such a block device. See
+// blockErrors and filesystemChanges.
 //
 // To use a Tracker:
 //   - Make one Tracker for each node, because each node has its own
@@ -145,7 +147,8 @@ var ignoredDeviceMessage = regexp.MustCompile(`^(?:` +
 //     Match takes the target from its list of devices.
 //
 // For a line about failed I/O on a block device, the object of the event
-// is the block device. See blockError.
+// is the block device. See blockError. For a line about a filesystem, the
+// object is the device that the filesystem is on. See filesystemChange.
 //
 // Match does not know which file the line came from. The caller must set
 // the node, file, line number, and raw text of the event.
@@ -160,6 +163,9 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 		return t.deviceChanged(line, change)
 	}
 	if e, result, ok := t.blockError(line); ok {
+		return e, result
+	}
+	if e, result, ok := t.filesystemChange(line); ok {
 		return e, result
 	}
 
@@ -299,7 +305,8 @@ func (t *Tracker) targetFields(nqn string) (fields map[string]string, names []st
 	return map[string]string{"target": target.Name, "snapshot": snapshot}, []string{"snapshot", "target"}, true
 }
 
-// kernelEvent returns an event about an NVMe device or a block device.
+// kernelEvent returns an event about an NVMe device, a block device, or a
+// filesystem.
 func kernelEvent(line Line, kind event.Kind, object string, fields map[string]string) event.Event {
 	return event.Event{
 		Time:   line.Time,
