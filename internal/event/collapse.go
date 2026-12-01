@@ -28,6 +28,10 @@ import (
 // An event about another object does not end a run. So a collapsed event
 // can have a LastTime that is after the time of the events that follow it.
 //
+// An event from the YAML of the bundle does not end a run either, and is
+// never part of one. It is not a change: it says what the object was like
+// when the bundle was collected. See SourceYAML.
+//
 // The events must be in timeline order. See Sort. Collapse returns a new
 // list and does not change the events that it was given. An event that is
 // not part of a run stays as it is, with no Count.
@@ -40,6 +44,10 @@ func Collapse(events []Event, gap time.Duration) []Event {
 	last := map[object]int{} // position in collapsed of the last event about an object
 
 	for _, e := range events {
+		if e.Source == SourceYAML {
+			collapsed = append(collapsed, e)
+			continue
+		}
 		key := object{e.Kind, e.Object}
 		if i, ok := last[key]; ok && sameFact(collapsed[i], e) && e.Time.Sub(collapsed[i].lastTime()) <= gap {
 			run := &collapsed[i]

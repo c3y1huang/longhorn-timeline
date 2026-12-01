@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Source is the log an event came from.
+// Source is where an event came from: a log, or the YAML of the bundle.
 type Source string
 
 const (
@@ -15,6 +15,10 @@ const (
 	SourceKernel  Source = "kernel"
 	SourceIM      Source = "im"
 	SourceSPDK    Source = "spdk"
+
+	// SourceYAML is the YAML of the bundle. Its events are not changes:
+	// they say what an object was like when the bundle was collected.
+	SourceYAML Source = "yaml"
 )
 
 // Kind is the kind of object an event is about.
@@ -73,9 +77,9 @@ type Event struct {
 	// For example: ["port"].
 	InferredFields []string `json:"inferredFields,omitempty"`
 
-	File string `json:"file"` // path of the log file in the bundle
-	Line int    `json:"line"` // line number in File
-	Raw  string `json:"raw"`  // the log line as written
+	File string `json:"file"` // path of the log file in the bundle; for the source yaml, of the YAML file
+	Line int    `json:"line"` // line number in File; 0 for the source yaml
+	Raw  string `json:"raw"`  // the log line as written; empty for the source yaml
 
 	// OutOfOrder is true when a previous event from the same file has a later Time.
 	// Sort sets it.
@@ -100,11 +104,13 @@ type Event struct {
 //     If an event has an earlier time than an earlier event in the same
 //     file, Sort keeps it in place and sets OutOfOrder.
 //   - Events with the same time are ordered by file path, then by line number.
+//   - Events of one file that have no line number are ordered by type.
+//     These are the events from the YAML of the bundle.
 //
 // The result is the same on every run.
 func Sort(events []Event) {
 	slices.SortFunc(events, func(a, b Event) int {
-		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Type, b.Type))
 	})
 
 	// An event is sorted by its own time, or by the sort time of the previous

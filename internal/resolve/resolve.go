@@ -15,6 +15,9 @@ import (
 // crDir is the directory in the bundle where the Longhorn custom resources are stored.
 const crDir = "yamls/namespaced/longhorn-system/longhorn.io/v1beta2/"
 
+// VolumesFile is the path of the YAML file of the volumes in the bundle.
+const VolumesFile = crDir + "volumes.yaml"
+
 // linkedKinds lists the kinds of object that are linked to a volume:
 // engines, engine frontends, and replicas.
 //
@@ -67,6 +70,12 @@ type Volume struct {
 	Name       string // volume name
 	DataEngine string // v1 or v2; empty if the bundle does not say
 
+	// State and Robustness are the status of the volume when the bundle
+	// was collected, for example attached and healthy. They are empty if
+	// the YAML does not say them.
+	State      string
+	Robustness string
+
 	// NotInYAML says that the YAML of the bundle does not have the
 	// volume, for example because it was deleted before the bundle was
 	// collected. The volume is then known by its name only: it has no
@@ -107,6 +116,8 @@ func Resolve(b *bundle.Bundle, volumeName string) (*Volume, error) {
 	v := &Volume{
 		Name:       volumeName,
 		DataEngine: volumes[i].Spec.DataEngine,
+		State:      volumes[i].Status.State,
+		Robustness: volumes[i].Status.Robustness,
 		Objects:    []Object{{Kind: event.KindVolume, Name: volumeName, Node: volumes[i].Spec.NodeID}},
 	}
 	for _, linked := range linkedKinds {

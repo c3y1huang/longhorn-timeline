@@ -34,6 +34,15 @@ func TestSort(t *testing.T) {
 			events: []Event{ev("a.log", 4, 120), ev("a.log", 3, 70), ev("b.log", 1, 60), ev("a.log", 2, 50), ev("a.log", 1, 100)},
 			want:   []string{"b.log:1", "a.log:1", "a.log:2*", "a.log:3*", "a.log:4"},
 		},
+		{
+			name: "events of one file with no line number are ordered by type",
+			events: []Event{
+				{File: "volumes.yaml", Time: at(10), Type: TypeState},
+				{File: "a.log", Line: 1, Time: at(10)},
+				{File: "volumes.yaml", Time: at(10), Type: TypeRobustness},
+			},
+			want: []string{"a.log:1", "volumes.yaml:0 robustness", "volumes.yaml:0 state"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -91,6 +100,9 @@ func describe(events []Event) []string {
 	out := make([]string, len(events))
 	for i, e := range events {
 		out[i] = fmt.Sprintf("%s:%d", e.File, e.Line)
+		if e.Type != "" {
+			out[i] += " " + string(e.Type)
+		}
 		if e.OutOfOrder {
 			out[i] += "*"
 		}

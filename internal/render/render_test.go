@@ -430,6 +430,35 @@ func withoutKernelLog(node string) []timeline.NodeWithoutLog {
 	return []timeline.NodeWithoutLog{{Node: node, Missing: []timeline.MissingLog{{Source: event.SourceKernel}}}}
 }
 
+// The YAML is a row of the source table, with a dash for the numbers that
+// only a log has. An event from the YAML says that it is not a change at
+// its time.
+func TestTextYAMLSource(t *testing.T) {
+	tl := testTimeline([]event.Event{{
+		Time: at("07:33:32"), Source: event.SourceYAML, Kind: event.KindVolume, Object: "vol-1",
+		Type: event.TypeRobustness, Fields: map[string]string{"to": "faulted"},
+	}})
+	tl.LogSources = append(tl.LogSources, timeline.LogSource{
+		Logs:   source.Logs{Source: event.SourceYAML, Files: []source.LogFile{{Path: "yamls/volumes.yaml"}}},
+		Events: 1,
+	})
+	tl.ShownSources = append(tl.ShownSources, event.SourceYAML)
+
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\nkernel      2      1        0       2         5           6               2026-11-25T07:34:08.549Z\n" +
+			"yaml        1      0        1       -         -           -               -\n",
+		"\n2026-11-25T07:33:32.000Z        yaml    volume  vol-1   robustness: faulted (in the YAML, read at or shortly after this time)\n",
+	} {
+		if got := out.String(); !strings.Contains(got, want) {
+			t.Errorf("Text() =\n%s\nwant it to have\n%s", got, want)
+		}
+	}
+}
+
 // The text has one "Kernel dropped" line for each node and each kind of
 // line, with the sum of the counts. The lines come after the nodes without
 // a log, also when the kernel events are hidden. The reports about

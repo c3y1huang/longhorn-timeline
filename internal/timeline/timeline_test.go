@@ -143,8 +143,8 @@ func TestBuild(t *testing.T) {
 		t.Errorf("Objects =\n%+v\nwant\n%+v", got.Objects, wantObjects)
 	}
 
-	if len(got.LogSources) != 4 {
-		t.Fatalf("LogSources has %d entries, want 4", len(got.LogSources))
+	if len(got.LogSources) != 5 {
+		t.Fatalf("LogSources has %d entries, want 5", len(got.LogSources))
 	}
 	managerLogs := got.LogSources[0]
 	// Each file has the latest time on one of its lines. In the second
@@ -189,7 +189,7 @@ func TestShowOnly(t *testing.T) {
 		{"one source", []event.Source{event.SourceManager}, []event.Source{event.SourceManager}, []string{"vol-1", "vol-1"}},
 		{"a source given twice", []event.Source{event.SourceKernel, event.SourceKernel}, []event.Source{event.SourceKernel}, []string{"nvme1"}},
 		{"two sources in another order", []event.Source{event.SourceKernel, event.SourceManager}, []event.Source{event.SourceManager, event.SourceKernel}, []string{"vol-1", "nvme1", "vol-1"}},
-		{"all sources", []event.Source{event.SourceSPDK, event.SourceIM, event.SourceKernel, event.SourceManager}, Sources, []string{"vol-1", "nvme1", "vol-1"}},
+		{"all sources", []event.Source{event.SourceYAML, event.SourceSPDK, event.SourceIM, event.SourceKernel, event.SourceManager}, Sources, []string{"vol-1", "nvme1", "vol-1"}},
 		{"a source without events", []event.Source{event.SourceIM}, []event.Source{event.SourceIM}, nil},
 	}
 	for _, tt := range tests {
@@ -1020,6 +1020,96 @@ func TestBuildVolumeNotInYAML(t *testing.T) {
 	}
 }
 
+// The YAML has the state and the robustness of the volume. They are two
+// events at the time when the bundle was collected, which is after the
+// last log line here.
+func TestBuildYAMLEvents(t *testing.T) {
+	const status = "  status:\n    robustness: faulted\n    state: detached\n"
+	volumesFile := crDir + "volumes.yaml"
+
+	tests := []struct {
+		name      string
+		volumes   string
+		metadata  string // text of metadata.yaml; no file if empty
+		wantFiles []source.LogFile
+		want      []string // type and value of each event
+	}{
+		{
+			name:      "state and robustness",
+			volumes:   itemYAML("vol-1", "", "node-1") + status,
+			metadata:  "bundlecreatedat: \"2026-11-25T07:33:32Z\"\n",
+			wantFiles: []source.LogFile{{Path: volumesFile}},
+			want:      []string{"robustness faulted", "state detached"},
+		},
+		{
+			name:      "volume without a status",
+			volumes:   itemYAML("vol-1", "", "node-1"),
+			metadata:  "bundlecreatedat: \"2026-11-25T07:33:32Z\"\n",
+			wantFiles: []source.LogFile{{Path: volumesFile}},
+		},
+		{
+			name:      "no metadata.yaml",
+			volumes:   itemYAML("vol-1", "", "node-1") + status,
+			wantFiles: []source.LogFile{{Path: volumesFile}},
+		},
+		{
+			name:      "time that the tool cannot read",
+			volumes:   itemYAML("vol-1", "", "node-1") + status,
+			metadata:  "bundlecreatedat: yesterday\n",
+			wantFiles: []source.LogFile{{Path: volumesFile}},
+		},
+		{
+			// The logs mention vol-1, so it still has a timeline.
+			name:      "volume not in the YAML",
+			volumes:   itemYAML("res-vol-1", "", "node-1") + status,
+			metadata:  "bundlecreatedat: \"2026-11-25T07:33:32Z\"\n",
+			wantFiles: []source.LogFile{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := testFiles()
+			files[volumesFile] = "items:\n" + tt.volumes
+			if tt.metadata != "" {
+				files["metadata.yaml"] = tt.metadata
+			}
+			got, err := Build(openBundle(t, files), "vol-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			yamlSource := got.LogSources[4]
+			if yamlSource.Source != event.SourceYAML || !slices.Equal(yamlSource.Files, tt.wantFiles) || yamlSource.Events != len(tt.want) {
+				t.Errorf("last source = %s with files %v and %d events, want yaml with %v and %d",
+					yamlSource.Source, yamlSource.Files, yamlSource.Events, tt.wantFiles, len(tt.want))
+			}
+
+			// The events of the YAML are the last ones: the logs of
+			// the test end before the bundle was collected.
+			var fromYAML []string
+			for i, e := range got.Events {
+				if e.Source != event.SourceYAML {
+					continue
+				}
+				fromYAML = append(fromYAML, string(e.Type)+" "+e.Fields["to"])
+				wantEvent := event.Event{
+					Time: lastLine("07:33:32"), Source: event.SourceYAML, Kind: event.KindVolume, Object: "vol-1",
+					Type: e.Type, Fields: e.Fields, File: volumesFile,
+				}
+				if !reflect.DeepEqual(e, wantEvent) {
+					t.Errorf("event =\n%+v\nwant\n%+v", e, wantEvent)
+				}
+				if i < len(got.Events)-len(tt.want) {
+					t.Errorf("event %d of %d is from the YAML, want the YAML events last", i+1, len(got.Events))
+				}
+			}
+			if !slices.Equal(fromYAML, tt.want) {
+				t.Errorf("YAML events = %v, want %v", fromYAML, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildWithoutLogFiles(t *testing.T) {
 	files := testFiles()
 	delete(files, logA)
@@ -1029,11 +1119,12 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.LogSources) != 4 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutLog == nil {
-		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutLog = %#v; want four log sources and lists that are not nil",
+	if len(got.LogSources) != 5 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutLog == nil {
+		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutLog = %#v; want five sources and lists that are not nil",
 			got.LogSources, got.Events, got.NodesWithoutLog)
 	}
-	for _, logs := range got.LogSources {
+	// The last source is the YAML, which is not a log.
+	for _, logs := range got.LogSources[:4] {
 		if logs.Files == nil || len(logs.Files) != 0 {
 			t.Errorf("%s files = %#v, want an empty list that is not nil", logs.Source, logs.Files)
 		}

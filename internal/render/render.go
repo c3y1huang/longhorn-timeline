@@ -25,6 +25,10 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 // outOfOrderNote explains the * that Text puts after a time.
 const outOfOrderNote = "* The time is earlier than a previous event from the same log file."
 
+// inYAMLNote follows an event of the source yaml. Such an event is not a
+// change at its time. See timeline.Timeline.LogSources.
+const inYAMLNote = " (in the YAML, read at or shortly after this time)"
+
 const (
 	// notInYAML stands for the data engine and for the object counts of
 	// a volume that is not in the YAML of the bundle.
@@ -165,6 +169,11 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //     that ContentsText prints. FILES includes the files that the tool
 //     does not read, and SKIPPED is the number of those files.
 //   - A dash stands for a number that a log source does not have.
+//   - The row "yaml" is the YAML of the bundle, which is not a log. Its
+//     events are the state and the robustness of the volume when the
+//     bundle was collected. In the events table they end with "(in the
+//     YAML, read at or shortly after this time)": they are not changes
+//     at that time. See event.SourceYAML.
 //   - LOGS END has one time if the logs of all nodes end at the same
 //     time, and a dash if the tool read no line with a time. See logsEnd.
 //   - The "No log" lines have the nodes where the tool did not read the
@@ -234,8 +243,13 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	sources := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(sources, "LOG SOURCE\tFILES\tSKIPPED\tEVENTS\tLEFT OUT\tNOT LINKED\tOTHER PROGRAMS\tLOGS END")
 	for _, logs := range t.LogSources {
-		fmt.Fprintf(sources, "%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n",
-			logs.Source, len(logs.Files), logs.Skipped(), logs.Events, logs.LinesLeftOut,
+		// The YAML has no lines, so it has no lines left out.
+		leftOut := strconv.Itoa(logs.LinesLeftOut)
+		if logs.Source == event.SourceYAML {
+			leftOut = "-"
+		}
+		fmt.Fprintf(sources, "%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n",
+			logs.Source, len(logs.Files), logs.Skipped(), logs.Events, leftOut,
 			numberOrDash(logs.LinesNotLinked), numberOrDash(logs.LinesFromOtherPrograms), logsEnd(logs.Files))
 	}
 	if err := sources.Flush(); err != nil {
@@ -264,6 +278,9 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 			timeText += "*"
 		}
 		changed := change(e)
+		if e.Source == event.SourceYAML {
+			changed += inYAMLNote
+		}
 		if e.Count > 1 {
 			changed += fmt.Sprintf(" (%d times until %s)", e.Count, e.LastTime.UTC().Format(timeFormat))
 		}

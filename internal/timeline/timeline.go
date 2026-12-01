@@ -3,7 +3,9 @@ package timeline
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -53,15 +55,19 @@ type Timeline struct {
 	// change it.
 	DeviceMapperDevices []DeviceMapperDevice `json:"deviceMapperDevices"`
 
-	// LogSources has one entry for each kind of log, in the order of
-	// Sources: the longhorn-manager logs, the kernel logs, the
-	// instance-manager logs, and the spdk_tgt logs. An entry says which
-	// files the bundle has and what the tool found in them. Each file
-	// that the tool read has the time of its last line: the timeline
-	// cannot show what happened after the logs end.
+	// LogSources has one entry for each source of events, in the order
+	// of Sources: the longhorn-manager logs, the kernel logs, the
+	// instance-manager logs, the spdk_tgt logs, and the YAML. An entry
+	// says which files the bundle has and what the tool found in them.
+	// Each log file that the tool read has the time of its last line:
+	// the timeline cannot show what happened after the logs end.
+	//
+	// The entry of the YAML has the file of the volumes, and no file if
+	// the YAML does not have the volume. It has no lines, so its
+	// LinesLeftOut is always 0. See yamlEvents.
 	LogSources []LogSource `json:"logSources"`
 
-	// ShownSources lists the log sources whose events are in Events. It
+	// ShownSources lists the sources whose events are in Events. It
 	// is all of Sources unless ShowOnly removed the events of some.
 	ShownSources []event.Source `json:"shownSources"`
 
@@ -348,12 +354,13 @@ type MissingLog struct {
 // dataEngines are the data engines of Longhorn.
 var dataEngines = []string{"v1", spdk.DataEngine}
 
-// Sources lists the log sources that Build reads, in the order of
-// Timeline.LogSources.
+// Sources lists the sources of events, in the order of
+// Timeline.LogSources: the logs that Build reads, and the YAML of the
+// bundle.
 //
 // Build also reads the instance-manager logs to find out which volume a
 // device-mapper device in the kernel log belongs to.
-var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.SourceIM, event.SourceSPDK}
+var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.SourceIM, event.SourceSPDK, event.SourceYAML}
 
 // Build reads the bundle and returns the timeline of one volume.
 //
@@ -365,10 +372,12 @@ var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.Sour
 //  4. Read every line of the system log of every node.
 //  5. Read every line of every spdk_tgt log.
 //  6. Turn each line that reports a change to the volume into an event.
-//  7. Check the device-mapper devices of the volume against the kernel
+//  7. Add the state and the robustness that the YAML has for the volume.
+//     See yamlEvents.
+//  8. Check the device-mapper devices of the volume against the kernel
 //     events. See SubsystemCheck.
-//  8. Put the events in order.
-//  9. Make one event of each run of equal events. See event.Collapse.
+//  9. Put the events in order.
+//  10. Make one event of each run of equal events. See event.Collapse.
 //
 // Build returns an error if the volume is not in the bundle: the YAML does
 // not have it, and no log line mentions it. A volume that only the logs
@@ -401,6 +410,11 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if v.NotInYAML && !mentioned(logSources) {
 		return nil, notInBundle(b, volumeName)
 	}
+	yamlSource, fromYAML, err := yamlEvents(b, v)
+	if err != nil {
+		return nil, err
+	}
+	logSources = append(logSources, yamlSource)
 	// The nodes of the cluster are the nodes that the pods in pods.yaml
 	// ran on.
 	podNodes, err := resolve.PodNodes(b)
@@ -418,8 +432,8 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		devices = append(devices, endAtBoot(volumeDevice(d, check), boots))
 	}
 
-	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events)+len(spdkEvents))
-	events = append(append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...), spdkEvents...)
+	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events)+len(spdkEvents)+len(fromYAML))
+	events = append(append(append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...), spdkEvents...), fromYAML...)
 	event.Sort(events)
 	events = event.Collapse(events, CollapseGap)
 
@@ -443,6 +457,72 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		Starts:              starts,
 		Events:              events,
 	}, nil
+}
+
+// metadataFile is the file at the bundle root that describes the bundle.
+// Package contents reads the same file for the list command.
+const metadataFile = "metadata.yaml"
+
+// yamlEvents returns the state and the robustness of the volume as the
+// YAML of the bundle has them: one event for each. They are the only
+// statement of what the volume was like at the end. The last event of a
+// log is the last change that a program wrote, and a volume can change
+// with no log line.
+//
+// Some things to know about these events:
+//   - Their time is the time in metadata.yaml, which is when the
+//     collection of the bundle began. The YAML was read at that time or
+//     shortly after it. So an event of a log with a later time can be
+//     from before the YAML was read.
+//   - They are not changes. The volume can have been in this state for
+//     a long time.
+//   - They have no node, no line number, and no raw line. Their file is
+//     the YAML file of the volumes.
+//
+// The result has no events in these cases:
+//   - The YAML does not have the volume.
+//   - The bundle has no metadata.yaml, or the file has no time that the
+//     tool can read. The events then have no place in the timeline.
+//
+// A value that the YAML does not have gives no event.
+func yamlEvents(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, error) {
+	logs := LogSource{Logs: source.Logs{Source: event.SourceYAML, Files: []source.LogFile{}}}
+	if v.NotInYAML {
+		return logs, nil, nil
+	}
+	logs.Files = append(logs.Files, source.LogFile{Path: resolve.VolumesFile})
+
+	var metadata struct {
+		CreatedAt string `yaml:"bundlecreatedat"`
+	}
+	if err := b.ReadYAML(metadataFile, &metadata); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return logs, nil, err
+	}
+	collectedAt, err := time.Parse(time.RFC3339, metadata.CreatedAt)
+	if err != nil {
+		return logs, nil, nil
+	}
+
+	var events []event.Event
+	for _, status := range []struct {
+		eventType event.Type
+		value     string
+	}{
+		{event.TypeState, v.State},
+		{event.TypeRobustness, v.Robustness},
+	} {
+		if status.value == "" {
+			continue
+		}
+		events = append(events, event.Event{
+			Time: collectedAt.UTC(), Source: event.SourceYAML,
+			Kind: event.KindVolume, Object: v.Name, Type: status.eventType,
+			Fields: map[string]string{"to": status.value},
+			File:   resolve.VolumesFile,
+		})
+	}
+	logs.Events = len(events)
+	return logs, events, nil
 }
 
 // mentioned reports whether a line of any log is about the volume: an

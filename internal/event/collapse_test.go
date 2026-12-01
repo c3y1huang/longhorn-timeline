@@ -91,6 +91,16 @@ func TestCollapse(t *testing.T) {
 			want:   []string{"dm-0 I/O failed line 1", "dm-0 I/O failed line 2", "dm-0 I/O failed line 3 x2 until 4"},
 		},
 		{
+			// An event from the YAML is not a change of the object.
+			name: "an event from the YAML does not end the run, and is not part of one",
+			events: []Event{
+				fact(1, "dm-0", "I/O failed"),
+				fromSource(fact(2, "dm-0", "attached"), SourceYAML), fromSource(fact(2, "dm-0", "attached"), SourceYAML),
+				fact(3, "dm-0", "I/O failed"),
+			},
+			want: []string{"dm-0 I/O failed line 1 x2 until 3", "dm-0 attached line 2", "dm-0 attached line 2"},
+		},
+		{
 			name:   "no events",
 			events: nil,
 			want:   nil,

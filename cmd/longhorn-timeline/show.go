@@ -62,7 +62,7 @@ func newShowCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&bundlePath, "bundle", "b", "", "path to the support bundle (zip file or extracted directory)")
 	cmd.Flags().StringVarP(&outputFormat, "output", "o", "text", "output format: "+strings.Join(outputFormats, ", "))
-	cmd.Flags().StringSliceVar(&sourceNames, "source", nil, "show only the events of these log sources: "+allSourceNames()+" (default all)")
+	cmd.Flags().StringSliceVar(&sourceNames, "source", nil, "show only the events of these sources: "+allSourceNames()+" (default all)")
 	_ = cmd.MarkFlagRequired("bundle")
 	return cmd
 }
