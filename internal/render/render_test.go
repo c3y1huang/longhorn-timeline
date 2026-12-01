@@ -441,6 +441,42 @@ func TestJSONStarts(t *testing.T) {
 	}
 }
 
+// An event that stands for a run of equal events says how many log lines
+// it stands for, and when the last one was. The "Events" line then has
+// both numbers: the rows of the table, and the log lines.
+func TestTextCollapsedEvent(t *testing.T) {
+	events := testEvents()[:2]
+	events[1].Count, events[1].LastTime = 7, at("07:35:05.555")
+
+	var out bytes.Buffer
+	if err := Text(&out, testTimeline(events)); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"\nEvents:   2 (from 8 log lines)\n",
+		change(events[1]) + " (7 times until 2026-11-25T07:35:05.555Z)\n",
+		change(events[0]) + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Text() =\n%s\nwant it to have\n%s", got, want)
+		}
+	}
+
+	// JSON has the count and the last time of that event only.
+	out.Reset()
+	if err := JSON(&out, testTimeline(events)); err != nil {
+		t.Fatal(err)
+	}
+	got = out.String()
+	if want := "\"count\": 7,\n      \"lastTime\": \"2026-11-25T07:35:05.555Z\"\n"; !strings.Contains(got, want) {
+		t.Errorf("JSON() =\n%s\nwant it to have\n%s", got, want)
+	}
+	if n := strings.Count(got, `"lastTime"`) + strings.Count(got, `"count"`); n != 2 {
+		t.Errorf("JSON() =\n%s\nwant \"count\" and \"lastTime\" for one event only", got)
+	}
+}
+
 func TestTextShowsTimeInUTC(t *testing.T) {
 	e := testEvents()[0]
 	e.Time = e.Time.In(time.FixedZone("UTC+8", 8*60*60))

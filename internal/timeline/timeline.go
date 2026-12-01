@@ -73,8 +73,19 @@ type Timeline struct {
 	// comes after that boot. ShowOnly does not change the list.
 	Starts []Start `json:"starts"`
 
+	// Events are the events of the volume, in order. A run of events
+	// that say the same thing about one object is one event here, with
+	// the number of log lines in Count. See event.Collapse and
+	// CollapseGap. So Events can have fewer entries than the log lines
+	// that LogSources counts as events.
 	Events []event.Event `json:"events"`
 }
+
+// CollapseGap is the longest time between two events of one run. See
+// event.Collapse. A program that tries again after a failure waits
+// seconds, or a few minutes at most, so a longer time between two equal
+// events means that the second one is a new failure.
+const CollapseGap = 5 * time.Minute
 
 // Start is one line of a log that says that something on a node started.
 type Start struct {
@@ -208,8 +219,9 @@ type KernelDropped struct {
 type LogSource struct {
 	source.Logs
 
-	// Events is the number of events in the timeline that come from this
-	// kind of log.
+	// Events is the number of log lines of this kind of log that are
+	// events in the timeline. Timeline.Events can have fewer entries from
+	// this log: a run of equal events is one entry there.
 	Events int `json:"events"`
 
 	// LinesLeftOut is the number of log lines that are about the volume
@@ -294,6 +306,7 @@ var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.Sour
 //  6. Check the device-mapper devices of the volume against the kernel
 //     events. See SubsystemCheck.
 //  7. Put the events in order.
+//  8. Make one event of each run of equal events. See event.Collapse.
 //
 // Build returns an error if the volume is not in the bundle.
 //
@@ -332,6 +345,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events))
 	events = append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...)
 	event.Sort(events)
+	events = event.Collapse(events, CollapseGap)
 
 	// The sort keeps two starts of a node with the same time in the
 	// order: boot, then instance-manager.

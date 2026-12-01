@@ -73,6 +73,16 @@ type Event struct {
 	// OutOfOrder is true when a previous event from the same file has a later Time.
 	// Sort sets it.
 	OutOfOrder bool `json:"outOfOrder,omitempty"`
+
+	// Count and LastTime are set when the event stands for a run of
+	// events that say the same thing about the object. Count is the
+	// number of log lines in the run, and LastTime is the time of the
+	// last one. Time, File, Line, and Raw are of the first line.
+	//
+	// An event that stands for one log line has no Count and no
+	// LastTime. Collapse sets them.
+	Count    int       `json:"count,omitempty"`
+	LastTime time.Time `json:"lastTime,omitzero"`
 }
 
 // Sort arranges events in timeline order.

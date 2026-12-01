@@ -730,6 +730,58 @@ func TestBuildStarts(t *testing.T) {
 	}
 }
 
+// The engine frontend writes the same line two times. The timeline has one
+// event for the two lines, with the count 2. The log source still counts
+// both lines. The same line after another event of the engine frontend,
+// and the same line a long time later, are events of their own.
+func TestBuildCollapsesEqualEvents(t *testing.T) {
+	const podLog = "logs/longhorn-system/instance-manager-v2aaa/instance-manager.log"
+	frontend := " engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0"
+	created := imLine("07:30:00", "Created engine frontend", frontend)
+	deleting := imLine("07:30:02", "Deleting engine frontend", frontend)
+	createdAgain := imLine("07:30:03", "Created engine frontend", frontend)
+	createdLater := imLine("07:40:00", "Created engine frontend", frontend)
+
+	files := testFiles()
+	files[podsFile] += imPodYAML("instance-manager-v2aaa", "node-1", "v2")
+	files[podLog] = lines(
+		created,
+		imLine("07:30:01", "Created engine frontend", frontend),
+		deleting,
+		createdAgain,
+		createdLater,
+	)
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []row{
+		{"vol-1", "node-1", logA, 1, ownerLine},
+		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
+		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+		{"vol-1-ef-0", "node-1", podLog, 1, created},
+		{"vol-1-ef-0", "node-1", podLog, 3, deleting},
+		{"vol-1-ef-0", "node-1", podLog, 4, createdAgain},
+		{"vol-1-ef-0", "node-1", podLog, 5, createdLater},
+	}
+	if !slices.Equal(rows(got.Events), want) {
+		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
+	}
+	first := got.Events[3]
+	if first.Count != 2 || !first.LastTime.Equal(time.Date(2026, 11, 25, 7, 30, 1, 0, time.UTC)) {
+		t.Errorf("event has the count %d and the last time %s, want 2 and 07:30:01", first.Count, first.LastTime)
+	}
+	for _, e := range got.Events[4:] {
+		if e.Count != 0 || !e.LastTime.IsZero() {
+			t.Errorf("event of line %d has the count %d and the last time %s, want none", e.Line, e.Count, e.LastTime)
+		}
+	}
+	if imLogs := got.LogSources[2]; imLogs.Events != 5 {
+		t.Errorf("im logs: %d events, want the 5 log lines", imLogs.Events)
+	}
+}
+
 func TestBuildUnknownVolume(t *testing.T) {
 	_, err := Build(openBundle(t, testFiles()), "vol-2")
 	if err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) {

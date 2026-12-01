@@ -140,14 +140,21 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //     are left out if the logs have no boot of a node and no start of an
 //     instance-manager. See started.
 //   - A * after the time marks an event that has OutOfOrder set.
+//   - An event that stands for a run of equal events ends with the number
+//     of log lines and the time of the last one, for example
+//     "(7 times until 2026-11-25T07:35:05.555Z)". See event.Collapse. The
+//     "Events" line then also has the number of log lines, for example
+//     "Events:   28 (from 35 log lines)". The EVENTS column of the log
+//     source table always counts log lines.
 //
 // Text leaves out the file, line number, and raw log line. JSON has them.
 func Text(w io.Writer, t *timeline.Timeline) error {
-	outOfOrder := 0
+	outOfOrder, logLines := 0, 0
 	for _, e := range t.Events {
 		if e.OutOfOrder {
 			outOfOrder++
 		}
+		logLines += max(e.Count, 1)
 	}
 
 	volume := t.Volume
@@ -155,6 +162,9 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		volume += " (data engine " + t.DataEngine + ")"
 	}
 	events := strconv.Itoa(len(t.Events))
+	if logLines != len(t.Events) {
+		events += fmt.Sprintf(" (from %d log lines)", logLines)
+	}
 	if outOfOrder > 0 {
 		events += fmt.Sprintf(" (%d out of order, marked with *)", outOfOrder)
 	}
@@ -204,7 +214,11 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		if e.OutOfOrder {
 			timeText += "*"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", timeText, e.Node, e.Source, e.Kind, e.Object, change(e))
+		changed := change(e)
+		if e.Count > 1 {
+			changed += fmt.Sprintf(" (%d times until %s)", e.Count, e.LastTime.UTC().Format(timeFormat))
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", timeText, e.Node, e.Source, e.Kind, e.Object, changed)
 	}
 	if err := table.Flush(); err != nil {
 		return err
@@ -414,6 +428,9 @@ func quoteIfNeeded(value string) string {
 //	}
 //
 // A device-mapper device with no end in the logs has no "end".
+//
+// An event that stands for a run of equal events also has "count" and
+// "lastTime". See event.Collapse.
 func JSON(w io.Writer, t *timeline.Timeline) error {
 	return writeJSON(w, t)
 }

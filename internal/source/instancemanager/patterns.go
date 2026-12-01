@@ -274,7 +274,7 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //
 // The engine frontend writes "Created engine frontend" two times, one
 // right after the other, from two places in its code. Both lines are
-// events.
+// events, and the timeline shows them as one event with the count 2.
 //
 // The four lines of the example are tested against real logs. The two
 // lines for a failure are from the source of longhorn-spdk-engine,
