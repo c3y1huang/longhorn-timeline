@@ -770,11 +770,10 @@ func TestBuildDeviceEndsAtBoot(t *testing.T) {
 }
 
 // The logs have a boot of node-1, the starts of four
-// instance-managers, and a start of an spdk_tgt. The list has them by
-// node and time, so the processes that start after the boot come after
-// the boot. They
-// are not events.
-func TestBuildStarts(t *testing.T) {
+// instance-managers, and a start of an spdk_tgt. They are events of the
+// kind "node", in time order with the events of the volume. The
+// instance-manager that cannot have the volume is not among them.
+func TestBuildNodeEvents(t *testing.T) {
 	const (
 		podLogs     = "logs/longhorn-system/"
 		v1PodLog    = podLogs + "instance-manager-v1aaa/instance-manager.log"
@@ -783,7 +782,8 @@ func TestBuildStarts(t *testing.T) {
 		nodeFile    = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log"
 		spdkLog     = "nodes/node-1.zip/node-1/logs/spdk_tgt.log"
 
-		boot = `2026-11-25T07:10:00.000000+00:00 node-1 kernel: [    T0] Linux version 6.12.0-160000.40-default (geeko@buildhost)`
+		boot      = `2026-11-25T07:10:00.000000+00:00 node-1 kernel: [    T0] Linux version 6.12.0-160000.40-default (geeko@buildhost)`
+		spdkStart = "[2026-11-25 07:10:10.250000] Starting SPDK v26.05 git sha1 f2ef3804e / DPDK 26.03.0 initialization..."
 	)
 	// The first line of an instance-manager process. It does not have
 	// the prefix of the other lines.
@@ -805,13 +805,14 @@ func TestBuildStarts(t *testing.T) {
 			start("07:10:11.5"),
 		),
 		"logs/spdk_tgt.log": lines(
-			"[2026-11-25 07:10:10.250000] Starting SPDK v26.05 git sha1 f2ef3804e / DPDK 26.03.0 initialization...",
+			spdkStart,
 			"[2026-11-25 07:10:10.300000] app.c: 993:spdk_app_start: *NOTICE*: Total cores available: 1",
 		),
 	})
 	// vol-1 has the data engine v2. This instance-manager cannot have it.
 	files[v1PodLog] = lines("2026-11-25T07:10:10.000000000Z " + start("07:10:10"))
-	files[node2PodLog] = lines("2026-11-25T06:00:00.000000000Z " + start("06:00:00"))
+	node2Start := "2026-11-25T06:00:00.000000000Z " + start("06:00:00")
+	files[node2PodLog] = lines(node2Start)
 	// The pod is not in pods.yaml, so its node and its data engine are
 	// not known.
 	files[gonePodLog] = lines(start("07:05:00"))
@@ -821,38 +822,55 @@ func TestBuildStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	day := func(hour, minute, second, millisecond int) time.Time {
-		return time.Date(2026, 11, 25, hour, minute, second, millisecond*1000000, time.UTC)
-	}
-	want := []Start{
-		{Time: day(7, 5, 0, 0), Source: event.SourceIM, File: gonePodLog, Line: 1},
-		{Time: day(7, 0, 0, 0), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: nodeFile, Line: 2},
-		{Time: day(7, 10, 0, 0), Node: "node-1", Source: event.SourceKernel, File: messages, Line: 1},
-		{Time: day(7, 10, 10, 250), Node: "node-1", Source: event.SourceSPDK, File: spdkLog, Line: 1},
-		{Time: day(7, 10, 11, 500), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: nodeFile, Line: 5},
-		{Time: day(6, 0, 0, 0), Node: "node-2", Source: event.SourceIM, DataEngine: "v2", File: node2PodLog, Line: 1},
-	}
-	if !slices.Equal(got.Starts, want) {
-		t.Errorf("Starts =\n%+v\nwant\n%+v", got.Starts, want)
-	}
-
-	// The timeline has the events of the longhorn-manager logs only.
+	// The object of a node event is its node.
 	wantEvents := []row{
+		{"node-2", "node-2", node2PodLog, 1, node2Start},
+		{"node-1", "node-1", nodeFile, 2, start("07:00:00")},
+		{"", "", gonePodLog, 1, start("07:05:00")},
+		{"node-1", "node-1", messages, 1, boot},
+		{"node-1", "node-1", spdkLog, 1, spdkStart},
+		{"node-1", "node-1", nodeFile, 5, start("07:10:11.5")},
 		{"vol-1", "node-1", logA, 1, ownerLine},
 		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
 		{"vol-1-e-0", "node-1", logA, 5, engineLine},
 	}
 	if !slices.Equal(rows(got.Events), wantEvents) {
-		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), wantEvents)
+		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), wantEvents)
 	}
-	if kernelLogs, imLogs := got.LogSources[1], got.LogSources[2]; kernelLogs.LinesLeftOut != 0 || imLogs.LinesLeftOut != 0 {
+	wantChanges := []string{
+		"im instance-manager started v2",
+		"im instance-manager started v2",
+		"im instance-manager started ",
+		"kernel booted ",
+		"spdk spdk_tgt started ",
+		"im instance-manager started v2",
+	}
+	for i, want := range wantChanges {
+		e := got.Events[i]
+		if change := fmt.Sprintf("%s %s %s", e.Source, e.Fields["to"], e.Fields["dataEngine"]); e.Kind != event.KindNode || e.Type != event.TypeState || change != want {
+			t.Errorf("event %d = %+v, want a node event %q", i, e, want)
+		}
+	}
+
+	// The log sources count the node events.
+	kernelLogs, imLogs, spdkLogs := got.LogSources[1], got.LogSources[2], got.LogSources[3]
+	if kernelLogs.Events != 1 || imLogs.Events != 4 || spdkLogs.Events != 1 {
+		t.Errorf("events: kernel %d, im %d, spdk %d; want 1, 4, and 1", kernelLogs.Events, imLogs.Events, spdkLogs.Events)
+	}
+	if kernelLogs.LinesLeftOut != 0 || imLogs.LinesLeftOut != 0 {
 		t.Errorf("lines left out: kernel %d, im %d; want 0 and 0", kernelLogs.LinesLeftOut, imLogs.LinesLeftOut)
 	}
 
-	// ShowOnly does not change the list.
+	// A node event has the source of its log, so ShowOnly hides it.
 	got.ShowOnly([]event.Source{event.SourceManager})
-	if !slices.Equal(got.Starts, want) {
-		t.Errorf("Starts after ShowOnly =\n%+v\nwant\n%+v", got.Starts, want)
+	if !slices.Equal(rows(got.Events), wantEvents[6:]) {
+		t.Errorf("Events after ShowOnly =\n%+v\nwant\n%+v", rows(got.Events), wantEvents[6:])
+	}
+
+	// The node events are not about a volume. A name that is in no log
+	// and not in the YAML is still an error.
+	if _, err := Build(openBundle(t, files), "vol-2"); err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) {
+		t.Errorf("Build() error = %v, want it to say that vol-2 is not in the bundle", err)
 	}
 }
 
@@ -910,16 +928,18 @@ func TestBuildCollapsesEqualEvents(t *testing.T) {
 
 // The spdk_tgt log of node-1 has lines about vol-1 and about res-vol-1.
 // The line of a reset is an event of the replica. The other lines that
-// name vol-1 are lines left out.
+// name vol-1 are lines left out. The first line is the start of spdk_tgt,
+// which is an event of the node.
 func TestBuildSPDKLines(t *testing.T) {
 	const (
-		spdkLog = "nodes/node-1.zip/node-1/logs/spdk_tgt.log"
-		reset   = "[2026-11-25 07:30:01.000000] bdev_nvme.c:2428:bdev_nvme_reset_ctrlr_complete: *ERROR*: [nqn.2023-01.io.longhorn.spdk:vol-1-r-aaa,10.42.1.17:20030,cntlid:1] Resetting controller failed."
+		spdkLog   = "nodes/node-1.zip/node-1/logs/spdk_tgt.log"
+		spdkStart = "[2026-11-25 07:20:00.000000] Starting SPDK v26.05 git sha1 f2ef3804e / DPDK 26.03.0 initialization..."
+		reset     = "[2026-11-25 07:30:01.000000] bdev_nvme.c:2428:bdev_nvme_reset_ctrlr_complete: *ERROR*: [nqn.2023-01.io.longhorn.spdk:vol-1-r-aaa,10.42.1.17:20030,cntlid:1] Resetting controller failed."
 	)
 	files := testFiles()
 	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
 		"logs/spdk_tgt.log": lines(
-			"[2026-11-25 07:20:00.000000] Starting SPDK v26.05 git sha1 f2ef3804e / DPDK 26.03.0 initialization...",
+			spdkStart,
 			"[2026-11-25 07:24:30.000000] bdev.c:9024:bdev_open_ext: *NOTICE*: Currently unable to find bdev with name: vol-1-e-0",
 			"[2026-11-25 07:24:31.000000] bdev.c:9024:bdev_open_ext: *NOTICE*: Currently unable to find bdev with name: res-vol-1-e-0",
 			"[2026-11-25 07:30:00.000000] nvme_ctrlr.c:1134:nvme_ctrlr_fail: *ERROR*: [nqn.2023-01.io.longhorn.spdk:internal-host,nqn.2023-01.io.longhorn.spdk:vol-1-r-aaa,10.42.1.17,cntlid:1] in failed state.",
@@ -939,12 +959,13 @@ func TestBuildSPDKLines(t *testing.T) {
 	if spdkLogs.Source != event.SourceSPDK || !slices.Equal(spdkLogs.Files, wantFiles) {
 		t.Errorf("spdk logs = %s with files %v, want spdk with %v", spdkLogs.Source, spdkLogs.Files, wantFiles)
 	}
-	if spdkLogs.Events != 1 || spdkLogs.LinesLeftOut != 2 || spdkLogs.LinesNotLinked != nil || spdkLogs.LinesFromOtherPrograms != nil {
-		t.Errorf("spdk logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 1, 2, nil, and nil",
+	if spdkLogs.Events != 2 || spdkLogs.LinesLeftOut != 2 || spdkLogs.LinesNotLinked != nil || spdkLogs.LinesFromOtherPrograms != nil {
+		t.Errorf("spdk logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 2, 2, nil, and nil",
 			spdkLogs.Events, spdkLogs.LinesLeftOut, spdkLogs.LinesNotLinked, spdkLogs.LinesFromOtherPrograms)
 	}
 
 	wantEvents := []row{
+		{"node-1", "node-1", spdkLog, 1, spdkStart},
 		{"vol-1", "node-1", logA, 1, ownerLine},
 		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
 		{"vol-1-e-0", "node-1", logA, 5, engineLine},
@@ -955,7 +976,7 @@ func TestBuildSPDKLines(t *testing.T) {
 	if !slices.Equal(rows(got.Events), wantEvents) {
 		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), wantEvents)
 	}
-	if e := got.Events[3]; e.Source != event.SourceSPDK || e.Kind != event.KindReplica || e.Type != event.TypeConnection || e.Fields["to"] != "reconnect failed" {
+	if e := got.Events[4]; e.Source != event.SourceSPDK || e.Kind != event.KindReplica || e.Type != event.TypeConnection || e.Fields["to"] != "reconnect failed" {
 		t.Errorf("event = %+v, want an spdk event \"reconnect failed\" of a replica", e)
 	}
 }
@@ -1000,23 +1021,20 @@ func TestBuildVolumeNotInYAML(t *testing.T) {
 	// The engine is found by the form of its name. vol-1-r-aaa does not
 	// have the form of a replica name, which ends with eight hex digits,
 	// so its line is not an event. It still mentions the volume.
+	//
+	// The data engine of the volume is not known, so the timeline has
+	// the starts of the instance-managers of every data engine.
 	want := []row{
+		{"node-1", "node-1", v1PodLog, 1, `time="2026-11-25T07:00:00Z" ` + start},
+		{"node-1", "node-1", v2PodLog, 1, `time="2026-11-25T07:00:01Z" ` + start},
 		{"vol-1", "node-1", logA, 1, ownerLine},
 		{"vol-1-e-0", "node-1", logA, 5, engineLine},
 	}
 	if !slices.Equal(rows(got.Events), want) {
-		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
+		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
 	}
-
-	// The data engine of the volume is not known, so the list has the
-	// instance-managers of every data engine.
-	day := func(second int) time.Time { return time.Date(2026, 11, 25, 7, 0, second, 0, time.UTC) }
-	wantStarts := []Start{
-		{Time: day(0), Node: "node-1", Source: event.SourceIM, DataEngine: "v1", File: v1PodLog, Line: 1},
-		{Time: day(1), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: v2PodLog, Line: 1},
-	}
-	if !slices.Equal(got.Starts, wantStarts) {
-		t.Errorf("Starts =\n%+v\nwant\n%+v", got.Starts, wantStarts)
+	if v1, v2 := got.Events[0].Fields["dataEngine"], got.Events[1].Fields["dataEngine"]; v1 != "v1" || v2 != "v2" {
+		t.Errorf("data engines of the instance-managers = %q and %q, want v1 and v2", v1, v2)
 	}
 }
 
@@ -1131,9 +1149,6 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 	}
 	if got.DeviceMapperDevices == nil || len(got.DeviceMapperDevices) != 0 {
 		t.Errorf("DeviceMapperDevices = %#v, want an empty list that is not nil", got.DeviceMapperDevices)
-	}
-	if got.Starts == nil || len(got.Starts) != 0 {
-		t.Errorf("Starts = %#v, want an empty list that is not nil", got.Starts)
 	}
 }
 

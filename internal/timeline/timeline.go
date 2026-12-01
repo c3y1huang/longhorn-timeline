@@ -2,7 +2,6 @@
 package timeline
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -86,25 +85,16 @@ type Timeline struct {
 	// order of the lines in its system log. ShowOnly does not change it.
 	KernelDropped []KernelDropped `json:"kernelDropped"`
 
-	// Starts lists the times when a node booted, when an
-	// instance-manager process started, and when an spdk_tgt process
-	// started. They are about a node, and not
-	// about the volume, so they are not in Events. But they explain
-	// events: a boot removes every device of the node, and an
-	// instance-manager that starts has lost its engines, engine
-	// frontends, and replicas. An spdk_tgt that starts has lost every
-	// target and every connection.
-	//
-	// The list is in the order of the nodes, and for each node in the
-	// order of time. So the instance-manager that starts after a boot
-	// comes after that boot. ShowOnly does not change the list.
-	Starts []Start `json:"starts"`
-
 	// Events are the events of the volume, in order. A run of events
 	// that say the same thing about one object is one event here, with
 	// the number of log lines in Count. See event.Collapse and
 	// CollapseGap. So Events can have fewer entries than the log lines
 	// that LogSources counts as events.
+	//
+	// The events of the kind "node" are not about the volume. They are
+	// the boots of the nodes and the starts of the instance-manager and
+	// spdk_tgt processes, of every node and at any time. They are here
+	// because they explain events of the volume. See nodeEvent.
 	Events []event.Event `json:"events"`
 }
 
@@ -114,45 +104,59 @@ type Timeline struct {
 // events means that the second one is a new failure.
 const CollapseGap = 5 * time.Minute
 
-// Start is one line of a log that says that something on a node started.
-type Start struct {
-	Time time.Time `json:"time"` // time on the line, in UTC
-	Node string    `json:"node"` // node of the log; empty for a pod log whose node is not known
+// The values of the field "to" of a node event. See nodeEvent.
+const (
+	NodeBooted                 = "booted"
+	NodeInstanceManagerStarted = "instance-manager started"
+	NodeSPDKStarted            = "spdk_tgt started"
+)
 
-	// Source says what started. It is the log source of the line:
-	//   - kernel: the node booted. The line is the first line that the
-	//     kernel writes after a boot.
-	//   - im: an instance-manager process started. The line is the first
-	//     line that the process writes. See instancemanager.IsStart.
-	//   - spdk: an spdk_tgt process started. The line is the first line
-	//     that the process writes. See spdk.IsStart.
-	//
-	// The list has the instance-managers of the data engine of the
-	// volume, and the ones whose data engine is not known. A node has
-	// one instance-manager for each data engine. The list has the
-	// spdk_tgt processes only for a volume of the v2 data engine: the
-	// other volumes do not use spdk_tgt.
-	//
-	// If the data engine of the volume is not known, the list has the
-	// instance-managers of every data engine, and the spdk_tgt
-	// processes. A start that is hidden is worse than a start that the
-	// volume did not see.
-	//
-	// The list does not say why a process started. It has
-	// every start that the logs have, also the first one after Longhorn
-	// was installed. A node file has the starts of the processes before
-	// the last one, but a pod log starts with its container, so an
-	// instance-manager that has only a pod log shows its last start
-	// only.
-	Source event.Source `json:"source"`
-
-	// DataEngine is the data engine of the instance-manager, v1 or v2.
-	// It is empty for a boot, for an spdk_tgt, and for an
-	// instance-manager whose data engine is not known.
-	DataEngine string `json:"dataEngine,omitempty"`
-
-	File string `json:"file"` // path of the log file in the bundle
-	Line int    `json:"line"` // line number in File
+// nodeEvent returns the event for a line that says that something on a
+// node started. The object of the event is the node. what is one of
+// these:
+//   - "booted", from the kernel log: the line is the first line that
+//     the kernel writes after a boot. A boot removes every device of
+//     the node.
+//   - "instance-manager started", from an instance-manager log: the line
+//     is the first line that the process writes. See
+//     instancemanager.IsStart. An instance-manager that starts has lost
+//     its engines, engine frontends, and replicas. The event has the
+//     field "dataEngine" if the data engine of the instance-manager is
+//     known.
+//   - "spdk_tgt started", from an spdk_tgt log: the line is the first
+//     line that the process writes. See spdk.IsStart. An spdk_tgt that
+//     starts has lost every target and every connection.
+//
+// The timeline has the instance-managers of the data engine of the
+// volume, and the ones whose data engine is not known. A node has one
+// instance-manager for each data engine. It has the spdk_tgt processes
+// only for a volume of the v2 data engine: the other volumes do not use
+// spdk_tgt.
+//
+// If the data engine of the volume is not known, the timeline has the
+// instance-managers of every data engine, and the spdk_tgt processes. A
+// start that is hidden is worse than a start that the volume did not
+// see.
+//
+// Some things to know about these events:
+//   - They do not say why a process started.
+//   - The timeline has every start that the logs have, on every node,
+//     also the first one after Longhorn was installed. So the node
+//     events before the first event of the volume are the start of the
+//     cluster.
+//   - A node file has the starts of the processes before the last one,
+//     but a pod log starts with its container. So an instance-manager
+//     that has only a pod log shows its last start only.
+//   - The node is empty for a pod log whose node is not known.
+//   - They do not count as lines about the volume: a volume name that
+//     is in no log and not in the YAML is still an error. See Build.
+func nodeEvent(source event.Source, node, what string, at time.Time, line bundle.Line) event.Event {
+	return event.Event{
+		Time: at, Node: node, Source: source,
+		Kind: event.KindNode, Object: node, Type: event.TypeState,
+		Fields: map[string]string{"to": what},
+		File:   line.File, Line: line.Number, Raw: line.Text,
+	}
 }
 
 // DeviceMapperDevice says that a device-mapper device of a node was the
@@ -381,7 +385,8 @@ var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.Sour
 //
 // Build returns an error if the volume is not in the bundle: the YAML does
 // not have it, and no log line mentions it. A volume that only the logs
-// have gets a timeline with VolumeNotInYAML set.
+// have gets a timeline with VolumeNotInYAML set. The node events do not
+// mention the volume: every bundle has them, for any name.
 //
 // The lists in the result are never nil, so that they print as an empty
 // list in JSON.
@@ -407,9 +412,14 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		return nil, err
 	}
 	logSources := []LogSource{managerLogs, kernelLogs, instanceManager.logs, spdkLogs}
+	// The counts do not have the node events yet, so they say whether a
+	// line is about the volume.
 	if v.NotInYAML && !mentioned(logSources) {
 		return nil, notInBundle(b, volumeName)
 	}
+	logSources[1].Events += len(boots)
+	logSources[2].Events += len(instanceManager.starts)
+	logSources[3].Events += len(spdkStarts)
 	yamlSource, fromYAML, err := yamlEvents(b, v)
 	if err != nil {
 		return nil, err
@@ -432,17 +442,10 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		devices = append(devices, endAtBoot(volumeDevice(d, check), boots))
 	}
 
-	events := make([]event.Event, 0, len(managerEvents)+len(kernelEvents)+len(instanceManager.events)+len(spdkEvents)+len(fromYAML))
-	events = append(append(append(append(append(events, managerEvents...), kernelEvents...), instanceManager.events...), spdkEvents...), fromYAML...)
+	events := slices.Concat(managerEvents, kernelEvents, instanceManager.events, spdkEvents, fromYAML,
+		boots, instanceManager.starts, spdkStarts)
 	event.Sort(events)
 	events = event.Collapse(events, CollapseGap)
-
-	// The sort keeps two starts of a node with the same time in the
-	// order: boot, then instance-manager, then spdk_tgt.
-	starts := append(append(append([]Start{}, boots...), instanceManager.starts...), spdkStarts...)
-	slices.SortStableFunc(starts, func(x, y Start) int {
-		return cmp.Or(cmp.Compare(x.Node, y.Node), x.Time.Compare(y.Time))
-	})
 
 	return &Timeline{
 		Volume:              v.Name,
@@ -454,7 +457,6 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		ShownSources:        slices.Clone(Sources),
 		NodesWithoutLog:     withoutLog,
 		KernelDropped:       kernelDropped,
-		Starts:              starts,
 		Events:              events,
 	}, nil
 }
@@ -562,7 +564,7 @@ func notInBundle(b *bundle.Bundle, volumeName string) error {
 //
 // It sets ShownSources to the given sources, in the order of Sources and
 // without duplicates. LogSources, DeviceMapperDevices,
-// NodesWithoutLog, KernelDropped, and Starts do not change: they
+// NodesWithoutLog, and KernelDropped do not change: they
 // still say what the tool read, including the number of events that are
 // now hidden.
 func (t *Timeline) ShowOnly(sources []event.Source) {
@@ -648,8 +650,8 @@ type instanceManagerLogs struct {
 	devicesByNode map[string][]kernel.DeviceMapperDevice
 
 	// starts are the starts of the instance-managers, in the order of
-	// the files and lines. See Start.
-	starts []Start
+	// the files and lines. See nodeEvent.
+	starts []event.Event
 
 	// read has the instance-managers whose log the tool read. An
 	// instance-manager whose node is not known is not in it.
@@ -731,10 +733,11 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 				last = later(last, entry.Time)
 				if instancemanager.IsStart(entry) {
 					if file.DataEngine == "" || v.DataEngine == "" || file.DataEngine == v.DataEngine {
-						result.starts = append(result.starts, Start{
-							Time: entry.Time, Node: file.Node, Source: event.SourceIM, DataEngine: file.DataEngine,
-							File: line.File, Line: line.Number,
-						})
+						start := nodeEvent(event.SourceIM, file.Node, NodeInstanceManagerStarted, entry.Time, line)
+						if file.DataEngine != "" {
+							start.Fields["dataEngine"] = file.DataEngine
+						}
+						result.starts = append(result.starts, start)
 					}
 					return nil
 				}
@@ -792,9 +795,9 @@ func volumeDevice(d instancemanager.DMDevice, check *SubsystemCheck) DeviceMappe
 // instance-manager log has no line for it.
 //
 // boots are the boots of all nodes, for each node in the order of time.
-// The device does not change if its node has no boot between its start
-// and its end.
-func endAtBoot(device DeviceMapperDevice, boots []Start) DeviceMapperDevice {
+// See nodeEvent. The device does not change if its node has no boot
+// between its start and its end.
+func endAtBoot(device DeviceMapperDevice, boots []event.Event) DeviceMapperDevice {
 	for _, boot := range boots {
 		if boot.Node != device.Node || !boot.Time.After(device.Start.Time) {
 			continue
@@ -817,7 +820,7 @@ func endAtBoot(device DeviceMapperDevice, boots []Start) DeviceMapperDevice {
 // some lines about failed I/O or about a filesystem, in the same order.
 // These lines are about the node, and not about the volume. The boots of
 // the nodes are the last result, in the same order.
-func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map[string][]kernel.DeviceMapperDevice) (LogSource, []event.Event, []KernelDropped, []Start, error) {
+func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map[string][]kernel.DeviceMapperDevice) (LogSource, []event.Event, []KernelDropped, []event.Event, error) {
 	notLinked, fromOtherPrograms := 0, 0
 	logs := LogSource{
 		Logs:                   source.Logs{Source: event.SourceKernel, Files: []source.LogFile{}},
@@ -830,7 +833,7 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 	}
 
 	var events []event.Event
-	var boots []Start
+	var boots []event.Event
 	dropped := []KernelDropped{}
 	var tracker *kernel.Tracker
 	node := ""
@@ -878,10 +881,7 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 				// The tracker must see the boot too: a boot removes
 				// every device.
 				if kernel.IsBoot(kernelLine.Message) {
-					boots = append(boots, Start{
-						Time: kernelLine.Time, Node: file.Node, Source: event.SourceKernel,
-						File: line.File, Line: line.Number,
-					})
+					boots = append(boots, nodeEvent(event.SourceKernel, file.Node, NodeBooted, kernelLine.Time, line))
 				}
 				e, result := tracker.Match(kernelLine)
 				switch result {
@@ -911,8 +911,9 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 // that mentions the volume is a line left out.
 //
 // The starts of the spdk_tgt processes are the last result, in the same
-// order. They are there only if the volume can use spdk_tgt. See Start.
-func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, []Start, error) {
+// order. They are there only if the volume can use spdk_tgt. See
+// nodeEvent.
+func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, []event.Event, error) {
 	logs := LogSource{Logs: source.Logs{Source: event.SourceSPDK, Files: []source.LogFile{}}}
 	files, err := spdk.LogFiles(b)
 	if err != nil {
@@ -920,7 +921,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 	}
 
 	var events []event.Event
-	var starts []Start
+	var starts []event.Event
 	for _, file := range files {
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
@@ -935,10 +936,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 			last = later(last, spdkLine.Time)
 			if spdk.IsStart(spdkLine) {
 				if v.DataEngine == "" || v.DataEngine == spdk.DataEngine {
-					starts = append(starts, Start{
-						Time: spdkLine.Time, Node: file.Node, Source: event.SourceSPDK,
-						File: line.File, Line: line.Number,
-					})
+					starts = append(starts, nodeEvent(event.SourceSPDK, file.Node, NodeSPDKStarted, spdkLine.Time, line))
 				}
 				return nil
 			}

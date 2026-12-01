@@ -185,9 +185,9 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //   - The "Kernel dropped" lines come after the "No log" lines.
 //     They are left out if the kernel did not say that it dropped lines
 //     about failed I/O or about a filesystem. See kernelDropped.
-//   - The "Started" lines come after the "Kernel dropped" lines. They
-//     are left out if the logs have no boot of a node and no start of an
-//     instance-manager or of an spdk_tgt. See started.
+//   - The events of the kind "node" are a boot of a node, and a start of
+//     an instance-manager or of an spdk_tgt on it. They are about the
+//     node, and not about the volume. See timeline.Timeline.Events.
 //   - A * after the time marks an event that has OutOfOrder set.
 //   - An event that stands for a run of equal events ends with the number
 //     of log lines and the time of the last one, for example
@@ -265,7 +265,6 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		notes += fmt.Sprintf("%s  %s (%s)\n", label, node.Node, missingLogs(node.Missing))
 	}
 	notes += kernelDropped(t.KernelDropped)
-	notes += started(t.Starts)
 	if _, err := io.WriteString(w, notes+"\n"); err != nil {
 		return err
 	}
@@ -419,46 +418,6 @@ func kernelDropped(records []timeline.KernelDropped) string {
 	return "\n" + text.String() + "\n" + kernelDroppedNote
 }
 
-// started returns the "Started" lines. It returns nothing if the list is
-// empty.
-//
-// A line has the node, what started, and the time:
-//
-//	Started:  node-1  kernel  2026-11-25T07:10:00.000Z
-//	          node-1  spdk    2026-11-25T07:10:10.250Z
-//	          node-1  im v2   2026-11-25T07:10:11.500Z
-//
-// "kernel" is a boot of the node. "im" is a start of an instance-manager
-// process, with its data engine if it is known. "spdk" is a start of an
-// spdk_tgt process. They are the names of the
-// log sources that the lines are from. See timeline.Start.
-//
-// The lines are in the order of the list: by node, and then by time. So
-// the instance-manager that starts after a boot is below that boot.
-func started(starts []timeline.Start) string {
-	if len(starts) == 0 {
-		return ""
-	}
-	var text strings.Builder
-	table := tabwriter.NewWriter(&text, 0, 0, 2, ' ', 0)
-	for i, s := range starts {
-		// The label is as wide as "No log: ", so that the nodes are
-		// below each other.
-		label := "Started:"
-		if i > 0 {
-			label = ""
-		}
-		what := string(s.Source)
-		if s.DataEngine != "" {
-			what += " " + s.DataEngine
-		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", label, s.Node, what, s.Time.UTC().Format(timeFormat))
-	}
-	// A strings.Builder does not return write errors.
-	_ = table.Flush()
-	return "\n" + text.String()
-}
-
 // missingLogs returns the logs that the tool did not read for a node, as
 // one text, for example "manager, kernel: compressed, im v2, spdk".
 //
@@ -576,10 +535,6 @@ func quoteIfNeeded(value string) string {
 //	  "nodesWithoutLog": [{"node": "node-3", "missing": [{"source": "kernel"}, {"source": "im", "dataEngine": "v2"}]}],
 //	  "kernelDropped": [
 //	    {"time": "2026-11-25T07:40:05Z", "node": "node-2", "name": "blk_print_req_error", "lines": "I/O error", "count": 12, ...}
-//	  ],
-//	  "starts": [
-//	    {"time": "2026-11-25T07:10:00Z", "node": "node-1", "source": "kernel", "file": "...", "line": 2748},
-//	    {"time": "2026-11-25T07:10:11.5Z", "node": "node-1", "source": "im", "dataEngine": "v2", "file": "...", "line": 106}
 //	  ],
 //	  "events": [
 //	    {"time": "2026-11-25T07:25:11.287315024Z", "node": "node-2", ...}

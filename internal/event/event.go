@@ -32,6 +32,11 @@ const (
 	KindNVMe           Kind = "nvme"        // an NVMe device, for example nvme1
 	KindBlockDevice    Kind = "blockdevice" // a block device, for example nvme1n1
 	KindFilesystem     Kind = "filesystem"  // a filesystem; the object is the device that it is on
+
+	// KindNode is a node of the cluster. Its events are a boot of the
+	// node, and a start of a program that every volume on the node
+	// needs. They are about the node, and not about one volume.
+	KindNode Kind = "node"
 )
 
 // Type is what changed.
