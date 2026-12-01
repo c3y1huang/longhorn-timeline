@@ -279,6 +279,15 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 // The four lines of the example are tested against real logs. The two
 // lines for a failure are from the source of longhorn-spdk-engine,
 // v1.14.0-dev.
+//
+// # Order of the patterns
+//
+// Match uses the first pattern that fits the line. Two kinds of objects
+// can write the same message, and then the list has one pattern for each,
+// with its objectField. Put the pattern of the engine frontend first: a
+// line of an engine frontend has engineFrontendName and engineName, so
+// the pattern of the engine fits it too. A line of an engine has no
+// engineFrontendName, so Match goes on to the next pattern.
 var patterns = []pattern{
 	{
 		message:   regexp.MustCompile(`^Starting a new full restore for backup (?P<url>\S+)$`),
@@ -445,6 +454,9 @@ func modePattern(message string) pattern {
 // Match turns a log line into an event. It returns false when the line is
 // not in patterns, or when the line is about another volume.
 //
+// Match uses the first pattern whose message fits the line. A pattern
+// with an objectField fits only a line that has that log field.
+//
 // The object of the event is one of these:
 //   - The engine, the engine frontend, or the replica that wrote the line.
 //     Match takes its name from a log field, and not from the message: a
@@ -480,6 +492,11 @@ func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 			object, ok = v.Find(groups["object"])
 		} else {
 			name := e.Fields[p.objectField]
+			if p.objectField != "" && name == "" {
+				// Another kind of object wrote the line, with the same
+				// message. A later pattern can be for it.
+				continue
+			}
 			if p.objectField == "" {
 				for _, field := range objectFields {
 					if name = e.Fields[field]; name != "" {

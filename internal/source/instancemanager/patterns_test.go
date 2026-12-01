@@ -2,6 +2,7 @@ package instancemanager
 
 import (
 	"maps"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -717,6 +718,60 @@ func TestMatchLifecycleNoEvent(t *testing.T) {
 				t.Errorf("Match(%q) = %+v, want no event", tt.line, e)
 			}
 		})
+	}
+}
+
+// An engine frontend and an engine write the same message. The list has a
+// pattern for each, and the pattern of the engine frontend is first. A
+// line of the engine has no engineFrontendName, so Match goes on to the
+// pattern of the engine.
+func TestMatchTriesNextPatternWithoutObjectField(t *testing.T) {
+	saved := patterns
+	t.Cleanup(func() { patterns = saved })
+	patterns = []pattern{
+		{message: regexp.MustCompile(`^Did the work$`), objectField: "engineFrontendName", eventType: event.TypeLifecycle, to: "frontend did it"},
+		{message: regexp.MustCompile(`^Did the work$`), objectField: "engineName", eventType: event.TypeLifecycle, to: "engine did it"},
+	}
+
+	tests := []struct {
+		name       string
+		line       string
+		wantObject string
+		wantTo     string
+	}{
+		{"line of the engine frontend", frontendLine("vol-1-ef-0", "info", "Did the work", ""), "vol-1-ef-0", "frontend did it"},
+		{"line of the engine", modeLine("vol-1-e-0", "info", "Did the work", ""), "vol-1-e-0", "engine did it"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			got, ok := Match(entry, vol1())
+			if !ok || got.Object != tt.wantObject || got.Fields["to"] != tt.wantTo {
+				t.Errorf("Match() = %s %q, %v; want %s %q", got.Object, got.Fields["to"], ok, tt.wantObject, tt.wantTo)
+			}
+		})
+	}
+
+	// The engine frontend of the line belongs to another volume. The
+	// line is not an event of the engine of vol-1, which it also names.
+	entry, ok := Parse(frontendLine("vol-2-ef-0", "info", "Did the work", ""))
+	if !ok {
+		t.Fatal("Parse() = false, want true")
+	}
+	if e, ok := Match(entry, vol1()); ok {
+		t.Errorf("Match() = %+v, want no event for the engine frontend of another volume", e)
+	}
+
+	// A line with neither log field is not an event.
+	entry, ok = Parse(serverLine("info", "Did the work", ""))
+	if !ok {
+		t.Fatal("Parse() = false, want true")
+	}
+	if e, ok := Match(entry, vol1()); ok {
+		t.Errorf("Match() = %+v, want no event for a line without a name", e)
 	}
 }
 
