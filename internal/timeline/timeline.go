@@ -2,6 +2,7 @@
 package timeline
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -75,6 +76,11 @@ type Timeline struct {
 	// has no events of those sources from these nodes, whatever happened
 	// on them.
 	NodesWithoutLog []NodeWithoutLog `json:"nodesWithoutLog"`
+
+	// LateLogs lists the logs of a node that start after the first event
+	// of the volume. The timeline has no events of such a log from the
+	// time before it starts, whatever happened then. See lateLogs.
+	LateLogs []LateLog `json:"lateLogs"`
 
 	// KernelDropped lists the times when the kernel said that it did not
 	// write some lines about failed I/O or about a filesystem. The events
@@ -358,6 +364,109 @@ type MissingLog struct {
 // dataEngines are the data engines of Longhorn.
 var dataEngines = []string{"v1", spdk.DataEngine}
 
+// LateLog is the log of one log source on one node that starts after the
+// first event of the volume.
+type LateLog struct {
+	Node   string       `json:"node"`
+	Source event.Source `json:"source"`
+
+	// DataEngine is the data engine of the instance-manager, v1 or v2.
+	// Only an entry of the source im can have it. It is empty if the
+	// data engine of the instance-manager is not known.
+	DataEngine string `json:"dataEngine,omitempty"`
+
+	// FirstTime is the earliest time on a line of the log, in UTC.
+	FirstTime time.Time `json:"firstTime"`
+}
+
+// lateLogs returns the logs that start after the first event of the
+// volume, in the order of the nodes, and for each node in the order of
+// Sources.
+//
+// The log of a log source on a node is all the files of that source and
+// node that the tool read. It starts with the earliest time on a line of
+// one of these files. A log starts late for reasons like these:
+//   - A pod log starts with its container. The lines of the container
+//     before it are gone, unless the bundle has them in a file of their
+//     own.
+//   - A log file that became too large was replaced, and the old file
+//     is not in the bundle.
+//
+// The first event of the volume is the first event that is not about a
+// node and not from the YAML. An event of the volume from before a log
+// starts shows that the volume was there, so the log would have had
+// lines about that time.
+//
+// It applies these rules:
+//   - The instance-manager logs are those of the data engine of the
+//     volume, and those whose data engine is not known. If the data
+//     engine of the volume is not known, they are the logs of every
+//     data engine. Each instance-manager has its own entry.
+//   - The spdk_tgt logs count only if the volume can use spdk_tgt.
+//   - A file whose node is not known is left out: the tool cannot say
+//     which log it is a part of.
+//   - A node with no log of a source is not here. It is in
+//     NodesWithoutLog.
+//
+// events are the events of the timeline, in order. instanceManagers has
+// the earliest time of the log of each instance-manager.
+func lateLogs(events []event.Event, dataEngine string, managerFiles, kernelFiles []source.LogFile, instanceManagers map[instanceManagerOfNode]time.Time, spdkFiles []source.LogFile) []LateLog {
+	late := []LateLog{}
+	firstOfVolume := slices.IndexFunc(events, func(e event.Event) bool {
+		return e.Kind != event.KindNode && e.Source != event.SourceYAML
+	})
+	if firstOfVolume < 0 {
+		return late
+	}
+	firstEvent := events[firstOfVolume].Time
+
+	add := func(node string, logSource event.Source, dataEngine string, start time.Time) {
+		if start.After(firstEvent) {
+			late = append(late, LateLog{Node: node, Source: logSource, DataEngine: dataEngine, FirstTime: start})
+		}
+	}
+	for node, start := range logStarts(managerFiles) {
+		add(node, event.SourceManager, "", start)
+	}
+	for node, start := range logStarts(kernelFiles) {
+		add(node, event.SourceKernel, "", start)
+	}
+	for im, start := range instanceManagers {
+		if dataEngine == "" || im.dataEngine == "" || im.dataEngine == dataEngine {
+			add(im.node, event.SourceIM, im.dataEngine, start)
+		}
+	}
+	if dataEngine == "" || dataEngine == spdk.DataEngine {
+		for node, start := range logStarts(spdkFiles) {
+			add(node, event.SourceSPDK, "", start)
+		}
+	}
+
+	slices.SortFunc(late, func(x, y LateLog) int {
+		return cmp.Or(
+			cmp.Compare(x.Node, y.Node),
+			cmp.Compare(slices.Index(Sources, x.Source), slices.Index(Sources, y.Source)),
+			cmp.Compare(x.DataEngine, y.DataEngine),
+		)
+	})
+	return late
+}
+
+// logStarts returns the earliest time of the files of each node. files
+// are the log files of one log source. A file with no known node, and a
+// file with no time, do not count.
+func logStarts(files []source.LogFile) map[string]time.Time {
+	starts := map[string]time.Time{}
+	for _, f := range files {
+		if f.Node != "" {
+			starts[f.Node] = earlier(starts[f.Node], f.FirstTime)
+		}
+	}
+	// A node whose files have no time has no start.
+	maps.DeleteFunc(starts, func(_ string, start time.Time) bool { return start.IsZero() })
+	return starts
+}
+
 // Sources lists the sources of events, in the order of
 // Timeline.LogSources: the logs that Build reads, and the YAML of the
 // bundle.
@@ -449,6 +558,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	event.Sort(events)
 	addDurations(events)
 	events = event.Collapse(events, CollapseGap)
+	late := lateLogs(events, v.DataEngine, managerLogs.Files, kernelLogs.Files, instanceManager.firstTimes, spdkLogs.Files)
 
 	return &Timeline{
 		Volume:              v.Name,
@@ -459,6 +569,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		LogSources:          logSources,
 		ShownSources:        slices.Clone(Sources),
 		NodesWithoutLog:     withoutLog,
+		LateLogs:            late,
 		KernelDropped:       kernelDropped,
 		Events:              events,
 	}, nil
@@ -567,7 +678,7 @@ func notInBundle(b *bundle.Bundle, volumeName string) error {
 //
 // It sets ShownSources to the given sources, in the order of Sources and
 // without duplicates. LogSources, DeviceMapperDevices,
-// NodesWithoutLog, and KernelDropped do not change: they
+// NodesWithoutLog, LateLogs, and KernelDropped do not change: they
 // still say what the tool read, including the number of events that are
 // now hidden.
 func (t *Timeline) ShowOnly(sources []event.Source) {
@@ -595,11 +706,11 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 	for _, file := range files {
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
-		var last time.Time
+		var first, last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			entry, parsed := logline.Parse(line.Text)
 			if parsed {
-				last = later(last, entry.Time)
+				first, last = earlier(first, entry.Time), later(last, entry.Time)
 				if e, ok := manager.Match(entry, v); ok {
 					// Match does not know where the line came from.
 					e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
@@ -622,6 +733,7 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 		if err != nil {
 			return logs, nil, err
 		}
+		logs.Files[len(logs.Files)-1].FirstTime = first
 		logs.Files[len(logs.Files)-1].LastTime = last
 	}
 	logs.Events = len(events)
@@ -634,6 +746,15 @@ func later(x, y time.Time) time.Time {
 		return y
 	}
 	return x
+}
+
+// earlier returns the earlier one of two times. A zero time is no time:
+// earlier returns the other one.
+func earlier(x, y time.Time) time.Time {
+	if y.IsZero() || (!x.IsZero() && !y.Before(x)) {
+		return x
+	}
+	return y
 }
 
 // instanceManagerLogs is what readInstanceManagerLogs found.
@@ -659,6 +780,11 @@ type instanceManagerLogs struct {
 	// read has the instance-managers whose log the tool read. An
 	// instance-manager whose node is not known is not in it.
 	read map[instanceManagerOfNode]bool
+
+	// firstTimes has the earliest time on a line of the log of each
+	// instance-manager in read. An instance-manager whose log has no
+	// line with a time is not in it.
+	firstTimes map[instanceManagerOfNode]time.Time
 }
 
 // instanceManagerOfNode names one instance-manager. A node has one for
@@ -687,6 +813,7 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 		logs:          LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}},
 		devicesByNode: map[string][]kernel.DeviceMapperDevice{},
 		read:          map[instanceManagerOfNode]bool{},
+		firstTimes:    map[instanceManagerOfNode]time.Time{},
 	}
 	logs := &result.logs
 	files, err := instancemanager.LogFiles(b)
@@ -730,10 +857,10 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 			}
 		}
 
-		var last time.Time
+		var first, last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			if entry, parsed := instancemanager.Parse(line.Text); parsed {
-				last = later(last, entry.Time)
+				first, last = earlier(first, entry.Time), later(last, entry.Time)
 				if instancemanager.IsStart(entry) {
 					if file.DataEngine == "" || v.DataEngine == "" || file.DataEngine == v.DataEngine {
 						start := nodeEvent(event.SourceIM, file.Node, NodeInstanceManagerStarted, entry.Time, line)
@@ -769,7 +896,11 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 		if err != nil {
 			return result, err
 		}
+		logs.Files[len(logs.Files)-1].FirstTime = first
 		logs.Files[len(logs.Files)-1].LastTime = last
+		if im := (instanceManagerOfNode{file.Node, file.DataEngine}); file.Node != "" && !first.IsZero() {
+			result.firstTimes[im] = earlier(result.firstTimes[im], first)
+		}
 	}
 	collect()
 	logs.Events = len(result.events)
@@ -857,12 +988,12 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 			continue
 		}
 
-		var last time.Time
+		var first, last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			kernelLine, kind := kernel.ParseLine(line.Text)
 			// The file ends with its last line, whatever program wrote
-			// that line.
-			last = later(last, kernelLine.Time)
+			// that line. A line that the tool cannot read has no time.
+			first, last = earlier(first, kernelLine.Time), later(last, kernelLine.Time)
 			switch kind {
 			case kernel.LineNotParsed:
 				logs.LinesNotParsed++
@@ -903,6 +1034,7 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 		if err != nil {
 			return logs, nil, nil, nil, err
 		}
+		logs.Files[len(logs.Files)-1].FirstTime = first
 		logs.Files[len(logs.Files)-1].LastTime = last
 	}
 	logs.Events = len(events)
@@ -928,7 +1060,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 	for _, file := range files {
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
-		var last time.Time
+		var first, last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			// A line without a time is an empty line or the JSON text
 			// of an answer. See spdk.ParseLine.
@@ -936,7 +1068,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 			if !parsed {
 				return nil
 			}
-			last = later(last, spdkLine.Time)
+			first, last = earlier(first, spdkLine.Time), later(last, spdkLine.Time)
 			if spdk.IsStart(spdkLine) {
 				if v.DataEngine == "" || v.DataEngine == spdk.DataEngine {
 					starts = append(starts, nodeEvent(event.SourceSPDK, file.Node, NodeSPDKStarted, spdkLine.Time, line))
@@ -955,6 +1087,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 		if err != nil {
 			return logs, nil, nil, err
 		}
+		logs.Files[len(logs.Files)-1].FirstTime = first
 		logs.Files[len(logs.Files)-1].LastTime = last
 	}
 	logs.Events = len(events)

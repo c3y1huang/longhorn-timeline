@@ -47,6 +47,7 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 		},
 		ShownSources:    []event.Source{event.SourceManager, event.SourceKernel},
 		NodesWithoutLog: []timeline.NodeWithoutLog{},
+		LateLogs:        []timeline.LateLog{},
 		KernelDropped:   []timeline.KernelDropped{},
 		Events:          events,
 	}
@@ -458,6 +459,35 @@ func TestTextYAMLSource(t *testing.T) {
 	}
 }
 
+// The logs that start after the first event of the volume are named after
+// the nodes without a log, with a note.
+func TestTextLateLogs(t *testing.T) {
+	const want = `
+No log:   node-3 (kernel)
+
+Late log:  node-2  manager  from 2026-11-25T07:30:00.000Z
+           node-2  im v2    from 2026-11-25T07:31:00.000Z
+
+           The log starts after the first event of the volume. The timeline has
+           no events of this log from before that time, whatever happened then.
+
+TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
+`
+	tl := testTimeline(nil)
+	tl.NodesWithoutLog = withoutKernelLog("node-3")
+	tl.LateLogs = []timeline.LateLog{
+		{Node: "node-2", Source: event.SourceManager, FirstTime: at("07:30:00")},
+		{Node: "node-2", Source: event.SourceIM, DataEngine: "v2", FirstTime: at("07:31:00")},
+	}
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("Text() =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
 // The text has one "Kernel dropped" line for each node and each kind of
 // line, with the sum of the counts. The lines come after the nodes without
 // a log, also when the kernel events are hidden. The reports about
@@ -711,6 +741,7 @@ func TestJSON(t *testing.T) {
     "kernel"
   ],
   "nodesWithoutLog": [],
+  "lateLogs": [],
   "kernelDropped": [],
   "events": [
     {
@@ -781,6 +812,7 @@ func TestJSONKernelDropped(t *testing.T) {
 	}}
 
 	const want = `  "nodesWithoutLog": [],
+  "lateLogs": [],
   "kernelDropped": [
     {
       "time": "2026-11-25T07:40:05Z",
@@ -870,6 +902,7 @@ func TestJSONRareCountsAndNodes(t *testing.T) {
 		{Source: event.SourceKernel, Reasons: []string{"compressed"}},
 		{Source: event.SourceIM, DataEngine: "v2"},
 	}}}
+	tl.LateLogs = []timeline.LateLog{{Node: "node-2", Source: event.SourceIM, DataEngine: "v2", FirstTime: at("07:31:00")}}
 
 	const want = `      "events": 0,
       "linesLeftOut": 2,
@@ -898,6 +931,14 @@ func TestJSONRareCountsAndNodes(t *testing.T) {
           "dataEngine": "v2"
         }
       ]
+    }
+  ],
+  "lateLogs": [
+    {
+      "node": "node-2",
+      "source": "im",
+      "dataEngine": "v2",
+      "firstTime": "2026-11-25T07:31:00Z"
     }
   ],
   "kernelDropped": [],

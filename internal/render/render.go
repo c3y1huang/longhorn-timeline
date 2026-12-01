@@ -182,7 +182,10 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //     skips has the reasons, for example "kernel: compressed". See
 //     timeline.MissingLog. The lines are left out if the tool read every
 //     log of every node.
-//   - The "Kernel dropped" lines come after the "No log" lines.
+//   - The "Late log" lines come after the "No log" lines. They have the
+//     logs that start after the first event of the volume. They are left
+//     out if there is no such log. See lateLogs.
+//   - The "Kernel dropped" lines come after the "Late log" lines.
 //     They are left out if the kernel did not say that it dropped lines
 //     about failed I/O or about a filesystem. See kernelDropped.
 //   - The events of the kind "node" are a boot of a node, and a start of
@@ -266,6 +269,7 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		}
 		notes += fmt.Sprintf("%s  %s (%s)\n", label, node.Node, missingLogs(node.Missing))
 	}
+	notes += lateLogs(t.LateLogs)
 	notes += kernelDropped(t.KernelDropped)
 	if _, err := io.WriteString(w, notes+"\n"); err != nil {
 		return err
@@ -432,6 +436,44 @@ func kernelDropped(records []timeline.KernelDropped) string {
 	// A strings.Builder does not return write errors.
 	_ = table.Flush()
 	return "\n" + text.String() + "\n" + kernelDroppedNote
+}
+
+// lateLogsNote explains the "Late log" lines.
+const lateLogsNote = `           The log starts after the first event of the volume. The timeline has
+           no events of this log from before that time, whatever happened then.
+`
+
+// lateLogs returns the "Late log" lines, and the note that explains
+// them. It returns nothing if the list is empty.
+//
+// A line has the node, the log source, and the time of the first line of
+// the log:
+//
+//	Late log:  node-2  manager  from 2026-11-25T07:30:00.000Z
+//	           node-2  im v2    from 2026-11-25T07:31:00.000Z
+//
+// "im" has the data engine of the instance-manager if it is known. See
+// timeline.LateLog.
+func lateLogs(late []timeline.LateLog) string {
+	if len(late) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	table := tabwriter.NewWriter(&text, 0, 0, 2, ' ', 0)
+	for i, l := range late {
+		label := "Late log:"
+		if i > 0 {
+			label = ""
+		}
+		what := string(l.Source)
+		if l.DataEngine != "" {
+			what += " " + l.DataEngine
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\tfrom %s\n", label, l.Node, what, l.FirstTime.UTC().Format(timeFormat))
+	}
+	// A strings.Builder does not return write errors.
+	_ = table.Flush()
+	return "\n" + text.String() + "\n" + lateLogsNote
 }
 
 // missingLogs returns the logs that the tool did not read for a node, as

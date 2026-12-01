@@ -26,6 +26,12 @@ type LogFile struct {
 	// It is empty when the tool reads the file.
 	Skip string `json:"skip,omitempty"`
 
+	// FirstTime is the earliest time on a line of the file, in UTC. The
+	// file says nothing about what happened before this time. Only the
+	// show command sets it, for a file that it read. It is zero for a
+	// file that has no line with a time.
+	FirstTime time.Time `json:"firstTime,omitzero"`
+
 	// LastTime is the latest time on a line of the file, in UTC. The log
 	// says nothing about what happened after this time: the program
 	// wrote no line, or the log was cut off. Only the show

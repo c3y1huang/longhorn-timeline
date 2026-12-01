@@ -147,11 +147,12 @@ func TestBuild(t *testing.T) {
 		t.Fatalf("LogSources has %d entries, want 5", len(got.LogSources))
 	}
 	managerLogs := got.LogSources[0]
-	// Each file has the latest time on one of its lines. In the second
-	// file, that is not the last line.
+	// Each file has the earliest and the latest time on one of its
+	// lines. In the second file, those are not the first and the last
+	// line.
 	wantFiles := []source.LogFile{
-		{Path: logA, Node: "node-1", LastTime: lastLine("07:24:39")},
-		{Path: logB, Node: "node-2", LastTime: lastLine("07:24:38")},
+		{Path: logA, Node: "node-1", FirstTime: lastLine("07:24:36.1"), LastTime: lastLine("07:24:39")},
+		{Path: logB, Node: "node-2", FirstTime: lastLine("07:24:37.5"), LastTime: lastLine("07:24:38")},
 	}
 	if managerLogs.Source != event.SourceManager || !slices.Equal(managerLogs.Files, wantFiles) {
 		t.Errorf("manager logs = %s with files %v, want manager with %v", managerLogs.Source, managerLogs.Files, wantFiles)
@@ -377,10 +378,11 @@ func TestBuildKernelLogs(t *testing.T) {
 
 	kernelLogs := got.LogSources[1]
 	// The newer file ends with a line of another program. A file that
-	// the tool does not read has no time.
+	// the tool does not read has no time. A line that the tool cannot
+	// read has no time either.
 	wantFiles := []source.LogFile{
-		{Path: messagesRotated, Node: "node-1", LastTime: lastLine("07:24:35")},
-		{Path: messages, Node: "node-1", LastTime: lastLine("07:24:38.95")},
+		{Path: messagesRotated, Node: "node-1", FirstTime: lastLine("07:24:35"), LastTime: lastLine("07:24:35")},
+		{Path: messages, Node: "node-1", FirstTime: lastLine("07:24:38.5"), LastTime: lastLine("07:24:38.95")},
 		{Path: "nodes/node-2.zip/node-2/logs/messages-20250608.xz", Node: "node-2", Skip: "compressed"},
 	}
 	if !slices.Equal(kernelLogs.Files, wantFiles) {
@@ -585,7 +587,7 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 		{Path: v2PodLog, Node: "node-1", Skip: instancemanager.SkipNodeFileRead},
 		{Path: node2PodLog, Node: "node-2", LastTime: lastLine("07:20:00")},
 	}
-	if imLogs.Source != event.SourceIM || !slices.Equal(imLogs.Files, wantFiles) {
+	if imLogs.Source != event.SourceIM || !slices.Equal(withoutFirstTime(imLogs.Files), wantFiles) {
 		t.Errorf("im logs = %s with files\n%v\nwant im with\n%v", imLogs.Source, imLogs.Files, wantFiles)
 	}
 	// Seven lines mention vol-1 in the files that the tool reads: two in
@@ -955,7 +957,7 @@ func TestBuildSPDKLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	spdkLogs := got.LogSources[3]
-	wantFiles := []source.LogFile{{Path: spdkLog, Node: "node-1", LastTime: lastLine("07:30:02")}}
+	wantFiles := []source.LogFile{{Path: spdkLog, Node: "node-1", FirstTime: lastLine("07:20:00"), LastTime: lastLine("07:30:02")}}
 	if spdkLogs.Source != event.SourceSPDK || !slices.Equal(spdkLogs.Files, wantFiles) {
 		t.Errorf("spdk logs = %s with files %v, want spdk with %v", spdkLogs.Source, spdkLogs.Files, wantFiles)
 	}
@@ -1125,6 +1127,63 @@ func TestBuildYAMLEvents(t *testing.T) {
 				t.Errorf("YAML events = %v, want %v", fromYAML, tt.want)
 			}
 		})
+	}
+}
+
+// withoutFirstTime returns the files with no FirstTime, for a test that
+// is not about it.
+func withoutFirstTime(files []source.LogFile) []source.LogFile {
+	result := slices.Clone(files)
+	for i := range result {
+		result[i].FirstTime = time.Time{}
+	}
+	return result
+}
+
+// The first event of vol-1 is at 07:24:36.1, from the longhorn-manager
+// log of node-1. The longhorn-manager log and the instance-manager log
+// of node-2 start after that time, so they are late. The logs that start
+// before it are not, and the log of an instance-manager that cannot have
+// the volume does not count.
+func TestBuildLateLogs(t *testing.T) {
+	const podLogs = "logs/longhorn-system/"
+	files := testFiles()
+	files[podsFile] += imPodYAML("instance-manager-v1aaa", "node-1", "v1") + imPodYAML("instance-manager-v2bbb", "node-2", "v2")
+	files[podLogs+"instance-manager-v1aaa/instance-manager.log"] = lines(imLine("07:26:00", "Start watching instances", ""))
+	files[podLogs+"instance-manager-v2bbb/instance-manager.log"] = lines(imLine("07:25:00", "Start watching instances", ""))
+	// The pod is not in pods.yaml, so its node is not known.
+	files[podLogs+"instance-manager-gone/instance-manager.log"] = lines(imLine("07:27:00", "Start watching instances", ""))
+	// The system log and the spdk_tgt log of node-1 start before the
+	// first event. Their lines are not events of the volume.
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		"logs/messages":     lines(`2026-11-25T07:20:00.000000+00:00 node-1 kernel: [T100] nvme nvme7: creating 4 I/O queues.`),
+		"logs/spdk_tgt.log": lines("[2026-11-25 07:20:00.000000] app.c: 993:spdk_app_start: *NOTICE*: Total cores available: 1"),
+	})
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LateLog{
+		{Node: "node-2", Source: event.SourceManager, FirstTime: lastLine("07:24:37.5")},
+		{Node: "node-2", Source: event.SourceIM, DataEngine: "v2", FirstTime: lastLine("07:25:00")},
+	}
+	if !slices.Equal(got.LateLogs, want) {
+		t.Errorf("LateLogs =\n%+v\nwant\n%+v", got.LateLogs, want)
+	}
+}
+
+// A timeline with no event of the volume has no late logs: there is no
+// time to compare the start of a log with. The events of a node and of
+// the YAML are not events of the volume.
+func TestLateLogsWithoutVolumeEvents(t *testing.T) {
+	events := []event.Event{
+		{Time: lastLine("07:00:00"), Kind: event.KindNode, Source: event.SourceKernel},
+		{Time: lastLine("07:33:32"), Kind: event.KindVolume, Source: event.SourceYAML},
+	}
+	managerFiles := []source.LogFile{{Node: "node-1", FirstTime: lastLine("07:10:00")}}
+	if got := lateLogs(events, "v2", managerFiles, nil, nil, nil); got == nil || len(got) != 0 {
+		t.Errorf("lateLogs() = %#v, want an empty list that is not nil", got)
 	}
 }
 
