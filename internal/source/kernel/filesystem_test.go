@@ -35,6 +35,10 @@ func TestTrackerFilesystemChanges(t *testing.T) {
 			map[string]string{"to": "warning", "fs": "ext4", "function": "ext4_end_bio", "message": "I/O error 10 writing to inode 12 starting block 34)"}),
 		filesystemEvent("EXT4-fs (nvme1n1): Remounting filesystem read-only", "nvme1n1",
 			map[string]string{"to": "read-only", "fs": "ext4"}),
+		filesystemEvent("EXT4-fs (nvme1n1): resizing filesystem from 262144 to 524288 blocks", "nvme1n1",
+			map[string]string{"to": "resizing", "fs": "ext4", "fromBlocks": "262144", "blocks": "524288"}),
+		filesystemEvent("EXT4-fs (nvme1n1): resized filesystem to 524288", "nvme1n1",
+			map[string]string{"to": "resized", "fs": "ext4", "blocks": "524288"}),
 
 		// The line of the journal has the inode of the journal after the
 		// device name. The object of the event is the device.
@@ -95,6 +99,7 @@ func TestTrackerFilesystemNotLinked(t *testing.T) {
 		step{message: "EXT4-fs (dm-0): mounted filesystem 146e959b-a551-494a-b056-eab07eaf679e r/w with ordered data mode. Quota mode: none.", want: ResultNotLinked},
 		step{message: "EXT4-fs warning (device dm-0): ext4_end_bio:368: I/O error 10 writing to inode 12 starting block 34)", want: ResultNotLinked},
 		step{message: "EXT4-fs (dm-12): Remounting filesystem read-only", want: ResultNotLinked},
+		step{message: "EXT4-fs (dm-0): resizing filesystem from 262144 to 524288 blocks", want: ResultNotLinked},
 		step{message: "Aborting journal on device dm-0-8.", want: ResultNotLinked},
 		step{message: "XFS (dm-1): log I/O error -5", want: ResultNotLinked},
 

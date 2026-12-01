@@ -33,11 +33,19 @@ const uuid = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 //	EXT4-fs error (device dm-0) in <function>:<line>: <text>
 //	EXT4-fs warning (device dm-0): ext4_end_bio:368: I/O error 10 writing to inode 12 starting block 34)
 //	EXT4-fs (dm-0): Remounting filesystem read-only
+//	EXT4-fs (dm-0): resizing filesystem from 262144 to 524288 blocks
+//	EXT4-fs (dm-0): resized filesystem to 524288
 //
 // An ext4 error line is about the data of the filesystem itself, such as
 // its journal. A failed write of file data is a warning line, from the
 // function ext4_end_bio. ext4 has warning lines for other reasons too, and
 // they are events as well.
+//
+// ext4 writes the two resize lines when a mounted filesystem grows, for
+// example after the expansion of a volume. The numbers are blocks of the
+// filesystem, and not bytes. ext4 writes the "resized" line also after a
+// resize that failed: the number is then the size that the filesystem has
+// in the end, and a warning line before it has the error.
 //
 // The journal of ext4, which has no "EXT4-fs" in its line:
 //
@@ -70,8 +78,8 @@ const uuid = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 // period, and in a re-mount line also the mode if the mode did not change.
 //
 // The patterns are from the kernel source: Linux 6.15 and 6.18, and the
-// SUSE kernel of SLE 16. Only the ext4 mount line is tested against a real
-// log.
+// SUSE kernel of SLE 16. Only the ext4 mount line and the ext4 resize
+// lines are tested against a real log.
 var filesystemChanges = []struct {
 	fs      string // filesystem type, or empty for the journal
 	message *regexp.Regexp
@@ -83,6 +91,8 @@ var filesystemChanges = []struct {
 	{"ext4", regexp.MustCompile(`^EXT4-fs error \(device (?P<device>` + filesystemDevice + `)\)(?::| in) (?P<function>\w+):\d+: (?P<message>.+)$`), "error"},
 	{"ext4", regexp.MustCompile(`^EXT4-fs warning \(device (?P<device>` + filesystemDevice + `)\): (?P<function>\w+):\d+: (?P<message>.+)$`), "warning"},
 	{"ext4", regexp.MustCompile(`^EXT4-fs \((?P<device>` + filesystemDevice + `)\): Remounting filesystem read-only$`), "read-only"},
+	{"ext4", regexp.MustCompile(`^EXT4-fs \((?P<device>` + filesystemDevice + `)\): resizing filesystem from (?P<fromBlocks>\d+) to (?P<blocks>\d+) blocks$`), "resizing"},
+	{"ext4", regexp.MustCompile(`^EXT4-fs \((?P<device>` + filesystemDevice + `)\): resized filesystem to (?P<blocks>\d+)$`), "resized"},
 
 	{"", regexp.MustCompile(`^Aborting journal on device (?P<device>` + filesystemDevice + `)(?:-\d+)?\.$`), "journal aborted"},
 
