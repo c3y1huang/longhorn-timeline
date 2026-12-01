@@ -41,6 +41,17 @@ var linkedKinds = []struct {
 	{kind: event.KindReplica, yamlFile: "replicas.yaml", afterVolumeName: "-r-", restOfName: regexp.MustCompile(`^[0-9a-f]{8}$`)},
 }
 
+// restoreFrontend matches the name of a restore frontend after the volume
+// name. A restore frontend is the engine frontend that an instance-manager
+// makes for the time of a backup restore. Its name is the name of the
+// engine and "-restore":
+//
+//	vol-1-e-0-restore   restore frontend of the engine vol-1-e-0
+//
+// A restore frontend is never in the YAML of the bundle: Longhorn has no
+// custom resource for it.
+var restoreFrontend = regexp.MustCompile(`^-e-[0-9a-f]+-restore$`)
+
 // Object is a volume, or an engine, engine frontend, or replica that is linked to it.
 type Object struct {
 	Kind event.Kind `json:"kind"` // volume, engine, enginefrontend, or replica
@@ -104,13 +115,16 @@ func Resolve(b *bundle.Bundle, volumeName string) (*Volume, error) {
 // Find returns the object with the given name, and whether it belongs to
 // the volume.
 //
-// An object belongs to the volume in one of two cases:
+// An object belongs to the volume in one of three cases:
 //   - It is in the bundle's YAML. Find returns it as Resolve recorded it.
 //   - It is not in the YAML, but it has the name of an object of the
 //     volume: the volume name, then -e-, -ef-, or -r-, then a number or an
 //     ID. See linkedKinds. This is an object that was deleted before the
 //     bundle was collected, such as an old replica. Find returns it with
 //     NameOnly set.
+//   - It has the name of the restore frontend of an engine of the volume,
+//     such as vol-1-e-0-restore. See restoreFrontend. Find returns it as
+//     an engine frontend with NameOnly set.
 //
 // Find compares whole names. A name with more text after it, such as
 // vol-1-r-501dc78a-rebuilding or vol-1-e-0n1, is not the name of an
@@ -126,6 +140,9 @@ func (v *Volume) Find(name string) (Object, bool) {
 		if ok && linked.restOfName.MatchString(rest) {
 			return Object{Kind: linked.kind, Name: name, NameOnly: true}, true
 		}
+	}
+	if rest, ok := strings.CutPrefix(name, v.Name); ok && restoreFrontend.MatchString(rest) {
+		return Object{Kind: event.KindEngineFrontend, Name: name, NameOnly: true}, true
 	}
 	return Object{}, false
 }

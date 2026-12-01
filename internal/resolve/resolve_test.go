@@ -87,6 +87,16 @@ func TestFind(t *testing.T) {
 		{"vol-1-e-1a2b3c4d", Object{Kind: event.KindEngine, Name: "vol-1-e-1a2b3c4d", NameOnly: true}, true},
 		{"vol-1-ef-9", Object{Kind: event.KindEngineFrontend, Name: "vol-1-ef-9", NameOnly: true}, true},
 
+		// The restore frontend of an engine. It is an engine frontend,
+		// and not the engine.
+		{"vol-1-e-0-restore", Object{Kind: event.KindEngineFrontend, Name: "vol-1-e-0-restore", NameOnly: true}, true},
+		{"vol-1-e-9-restore", Object{Kind: event.KindEngineFrontend, Name: "vol-1-e-9-restore", NameOnly: true}, true},
+		{"res-vol-1-e-0-restore", Object{}, false},
+		{"vol-1-e-0-restorex", Object{}, false},
+		{"vol-1-e-0-restore-1", Object{}, false},
+		{"vol-1-ef-0-restore", Object{}, false},
+		{"vol-1-r-501dc78a-restore", Object{}, false},
+
 		// The name of the volume is part of another name.
 		{"res-vol-1", Object{}, false},
 		{"res-vol-1-r-ccc", Object{}, false},
@@ -96,7 +106,7 @@ func TestFind(t *testing.T) {
 		{"vol-1-r-501dc78a-rebuilding", Object{}, false},
 		{"vol-1-r-501dc78an1", Object{}, false},
 		{"vol-1-r-deleted", Object{}, false},
-		{"vol-1-e-0-restore", Object{}, false},
+		{"vol-1-e-0-snapshot", Object{}, false},
 		{"vol-1-e-0n1", Object{}, false},
 		{"vol-1-e-", Object{}, false},
 	}
@@ -130,6 +140,9 @@ func TestMentionedIn(t *testing.T) {
 		{"Cleaning up cloning lvol vol-1-r-501dc78a-cloning", true},
 		{"Deleting snapshot lvol vol-1-r-501dc78a-snap-snap-0f1e2d3c", true},
 
+		// The restore frontend of an engine.
+		{"Created the restore frontend vol-1-e-0-restore", true},
+
 		// The name of the volume is part of another name.
 		{"Volume got new owner for res-vol-1", false},
 		{"Creating new Replica res-vol-1-r-ccc", false},
@@ -137,7 +150,7 @@ func TestMentionedIn(t *testing.T) {
 		{"Started share-manager-vol-1", false},
 
 		// The name starts like the name of an object, and has more text.
-		{"Created the restore frontend vol-1-e-0-restore", false},
+		{"Opened the bdev vol-1-e-0n1", false},
 
 		{"Webhook leader elected: node-2", false},
 		{"", false},

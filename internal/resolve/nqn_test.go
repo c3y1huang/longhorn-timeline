@@ -51,8 +51,15 @@ func TestFindNQN(t *testing.T) {
 			wantOK: true,
 		},
 
+		{
+			name:   "restore frontend of an engine",
+			nqn:    LonghornNQN + "vol-1-e-0-restore",
+			want:   Object{Kind: event.KindEngineFrontend, Name: "vol-1-e-0-restore", NameOnly: true},
+			wantOK: true,
+		},
+
 		// The name has more text than the name of an object.
-		{name: "restore frontend of an engine", nqn: LonghornNQN + "vol-1-e-0-restore"},
+		{name: "engine with more text", nqn: LonghornNQN + "vol-1-e-0-snapshot"},
 		{name: "part of a volume with erasure coding", nqn: LonghornNQN + "shard-vol-1-0"},
 
 		// The name of the volume is part of another name.
