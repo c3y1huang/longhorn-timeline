@@ -44,6 +44,14 @@ func TestTrackerFilesystemChanges(t *testing.T) {
 		// device name. The object of the event is the device.
 		filesystemEvent("Aborting journal on device nvme1n1-8.", "nvme1n1",
 			map[string]string{"to": "journal aborted"}),
+		filesystemEvent("JBD2: I/O error when updating journal superblock for nvme1n1-8.", "nvme1n1",
+			map[string]string{"to": "journal superblock write failed"}),
+		filesystemEvent("JBD2: previous I/O error detected for journal superblock update for nvme1n1-8.", "nvme1n1",
+			map[string]string{"to": "journal superblock write failed earlier"}),
+		filesystemEvent("JBD2: Detected IO errors -5 while flushing file data on nvme1n1-8", "nvme1n1",
+			map[string]string{"to": "journal data flush failed", "error": "-5"}),
+		filesystemEvent("JBD2: journal transaction 1234 on nvme1n1-8 is corrupt.", "nvme1n1",
+			map[string]string{"to": "journal transaction corrupt", "transaction": "1234"}),
 
 		filesystemEvent("XFS (nvme1n1): Mounting V5 Filesystem "+fsUUID, "nvme1n1",
 			map[string]string{"to": "mounting", "fs": "xfs", "uuid": fsUUID}),
@@ -88,6 +96,12 @@ func TestTrackerFilesystemLineForms(t *testing.T) {
 			map[string]string{"to": "journal aborted"}),
 		filesystemEvent("Aborting journal on device nvme1n1p1-8.", "nvme1n1p1",
 			map[string]string{"to": "journal aborted"}),
+		filesystemEvent("JBD2: I/O error when updating journal superblock for nvme1n1.", "nvme1n1",
+			map[string]string{"to": "journal superblock write failed"}),
+
+		// An older kernel: no error number.
+		filesystemEvent("JBD2: Detected IO errors while flushing file data on nvme1n1-8", "nvme1n1",
+			map[string]string{"to": "journal data flush failed"}),
 	))
 }
 
@@ -101,6 +115,7 @@ func TestTrackerFilesystemNotLinked(t *testing.T) {
 		step{message: "EXT4-fs (dm-12): Remounting filesystem read-only", want: ResultNotLinked},
 		step{message: "EXT4-fs (dm-0): resizing filesystem from 262144 to 524288 blocks", want: ResultNotLinked},
 		step{message: "Aborting journal on device dm-0-8.", want: ResultNotLinked},
+		step{message: "JBD2: I/O error when updating journal superblock for dm-0-8.", want: ResultNotLinked},
 		step{message: "XFS (dm-1): log I/O error -5", want: ResultNotLinked},
 
 		// nvme0 is a local disk. No line connects it.
@@ -125,6 +140,10 @@ func TestTrackerFilesystemOtherLines(t *testing.T) {
 		step{message: "EXT4-fs (nvme1n1): mounted filesystem"},
 		step{message: "XFS (nvme1n1): Ending clean mount"},
 		step{message: "Aborting journal on device nvme1n1-8. Again."},
+
+		// Other lines that start with "JBD2:".
+		step{message: "JBD2: recovery failed"},
+		step{message: "JBD2: I/O error when updating journal superblock for nvme1n1-8. Again."},
 	))
 }
 

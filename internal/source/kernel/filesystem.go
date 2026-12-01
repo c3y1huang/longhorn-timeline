@@ -50,9 +50,22 @@ const uuid = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 // The journal of ext4, which has no "EXT4-fs" in its line:
 //
 //	Aborting journal on device dm-0-8.
+//	JBD2: I/O error when updating journal superblock for dm-0-8.
+//	JBD2: previous I/O error detected for journal superblock update for dm-0-8.
+//	JBD2: Detected IO errors -5 while flushing file data on dm-0-8
+//	JBD2: journal transaction 1234 on dm-0-8 is corrupt.
 //
 // The number after the device name is the inode of the journal. The line
 // has no such number when the journal is on a device of its own.
+//
+// The "previous I/O error" line says that an earlier write of the journal
+// superblock failed: the journal found the mark of that failure when it
+// wrote the superblock again. The "Detected IO errors" line has the error
+// number. The pattern also takes the line without it, for older kernels.
+//
+// The journal has more lines that start with "JBD2:". The ones that do
+// not name a device are left out, because the tool cannot tell which
+// volume they are about.
 //
 // XFS:
 //
@@ -78,8 +91,8 @@ const uuid = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 // period, and in a re-mount line also the mode if the mode did not change.
 //
 // The patterns are from the kernel source: Linux 6.15 and 6.18, and the
-// SUSE kernel of SLE 16. Only the ext4 mount line and the ext4 resize
-// lines are tested against a real log.
+// SUSE kernel of SLE 16. Only the ext4 mount line, the ext4 resize
+// lines, and the first JBD2 line are tested against a real log.
 var filesystemChanges = []struct {
 	fs      string // filesystem type, or empty for the journal
 	message *regexp.Regexp
@@ -95,6 +108,10 @@ var filesystemChanges = []struct {
 	{"ext4", regexp.MustCompile(`^EXT4-fs \((?P<device>` + filesystemDevice + `)\): resized filesystem to (?P<blocks>\d+)$`), "resized"},
 
 	{"", regexp.MustCompile(`^Aborting journal on device (?P<device>` + filesystemDevice + `)(?:-\d+)?\.$`), "journal aborted"},
+	{"", regexp.MustCompile(`^JBD2: I/O error when updating journal superblock for (?P<device>` + filesystemDevice + `)(?:-\d+)?\.$`), "journal superblock write failed"},
+	{"", regexp.MustCompile(`^JBD2: previous I/O error detected for journal superblock update for (?P<device>` + filesystemDevice + `)(?:-\d+)?\.$`), "journal superblock write failed earlier"},
+	{"", regexp.MustCompile(`^JBD2: Detected IO errors (?:(?P<error>-?\d+) )?while flushing file data on (?P<device>` + filesystemDevice + `)(?:-\d+)?$`), "journal data flush failed"},
+	{"", regexp.MustCompile(`^JBD2: journal transaction (?P<transaction>\d+) on (?P<device>` + filesystemDevice + `)(?:-\d+)? is corrupt\.$`), "journal transaction corrupt"},
 
 	{"xfs", regexp.MustCompile(`^XFS \((?P<device>` + filesystemDevice + `)\): Mounting V\d+ Filesystem(?: (?P<uuid>` + uuid + `))?$`), "mounting"},
 	{"xfs", regexp.MustCompile(`^XFS \((?P<device>` + filesystemDevice + `)\): Unmounting Filesystem(?: (?P<uuid>` + uuid + `))?$`), "unmounting"},
@@ -109,8 +126,8 @@ var filesystemChanges = []struct {
 // The object of the event is the device that the filesystem is on, as the
 // line names it, for example dm-0 or nvme1n1. The event has these fields:
 //   - "to": the value in filesystemChanges.
-//   - "fs": the filesystem type, "ext4" or "xfs". The line about the
-//     journal does not have it.
+//   - "fs": the filesystem type, "ext4" or "xfs". The lines about the
+//     journal do not have it.
 //   - The fields of the message, such as "uuid".
 //   - "target" and "snapshot", as in the events of Match. The line does
 //     not name the target, so they are in InferredFields.
