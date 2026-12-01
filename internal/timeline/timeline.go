@@ -11,6 +11,7 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
 	"github.com/c3y1huang/longhorn-timeline/internal/source"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/instancemanager"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/kernel"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/logline"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/manager"
@@ -26,8 +27,9 @@ type Timeline struct {
 	// replicas, as they were when the bundle was collected.
 	Objects []resolve.Object `json:"objects"`
 
-	// LogSources has one entry for each kind of log: first the
-	// longhorn-manager logs, then the kernel logs. An entry says which
+	// LogSources has one entry for each kind of log, in the order of
+	// Sources: the longhorn-manager logs, the kernel logs, and the
+	// instance-manager logs. An entry says which
 	// files the bundle has and what the tool found in them.
 	LogSources []LogSource `json:"logSources"`
 
@@ -94,6 +96,8 @@ type LogSource struct {
 	// "About the volume" depends on the kind of log:
 	//   - manager: the line has the name of the volume or of one of its
 	//     objects.
+	//   - im: the same as for manager. No line of an instance-manager log
+	//     is an event yet, so this is every line that has such a name.
 	//   - kernel: the line is about an NVMe device of the volume. The
 	//     lines of other programs in the system log are not part of this
 	//     number. See LinesFromOtherPrograms.
@@ -103,11 +107,11 @@ type LogSource struct {
 	// show, where the tool does not know which volume the line is about.
 	// Such a line may or may not be about the volume. It is one of these:
 	//   - A line that reports a problem with a device.
-	//   - A line about a filesystem on a device-mapper device, such as
-	//     dm-0. The kernel log does not say which volume the device
-	//     belongs to.
+	//   - A line about a device-mapper device, such as dm-0, at a time
+	//     when the instance-manager logs do not say which volume the
+	//     device belongs to. The kernel log never says it.
 	//
-	// It is nil for the longhorn-manager logs, which have no such lines.
+	// It is nil for the other logs, which have no such lines.
 	LinesNotLinked *int `json:"linesNotLinked,omitempty"`
 
 	// LinesFromOtherPrograms is the number of lines in the system logs
@@ -119,7 +123,7 @@ type LogSource struct {
 	// most of these lines are from etcd and the kubelet, which mention the
 	// volume in messages about their own work.
 	//
-	// It is nil for the longhorn-manager logs, which have no such lines.
+	// It is nil for the other logs, which have no such lines.
 	LinesFromOtherPrograms *int `json:"linesFromOtherPrograms,omitempty"`
 
 	// LinesNotParsed is the number of lines in the system logs that the
@@ -150,16 +154,21 @@ const (
 
 // Sources lists the log sources that Build reads, in the order of
 // Timeline.LogSources.
-var Sources = []event.Source{event.SourceManager, event.SourceKernel}
+//
+// The instance-manager logs have no events yet. Build reads them to find
+// out which volume a device-mapper device in the kernel log belongs to.
+var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.SourceIM}
 
 // Build reads the bundle and returns the timeline of one volume.
 //
 // It does these steps:
 //  1. Find the volume and its objects.
 //  2. Read every line of every longhorn-manager log.
-//  3. Read every line of the system log of every node.
-//  4. Turn each line that reports a change to the volume into an event.
-//  5. Put the events in order.
+//  3. Read every line of every instance-manager log, to find the
+//     device-mapper devices of each node.
+//  4. Read every line of the system log of every node.
+//  5. Turn each line that reports a change to the volume into an event.
+//  6. Put the events in order.
 //
 // Build returns an error if the volume is not in the bundle.
 //
@@ -174,7 +183,11 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	kernelLogs, kernelEvents, kernelDropped, err := readKernelLogs(b, v)
+	instanceManagerLogs, deviceMapperDevices, err := readInstanceManagerLogs(b, v)
+	if err != nil {
+		return nil, err
+	}
+	kernelLogs, kernelEvents, kernelDropped, err := readKernelLogs(b, v, deviceMapperDevices)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +204,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		Volume:                v.Name,
 		DataEngine:            v.DataEngine,
 		Objects:               v.Objects,
-		LogSources:            []LogSource{managerLogs, kernelLogs},
+		LogSources:            []LogSource{managerLogs, kernelLogs, instanceManagerLogs},
 		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
 		KernelDropped:         kernelDropped,
@@ -260,13 +273,83 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 	return logs, events, nil
 }
 
+// readInstanceManagerLogs reads the instance-manager logs. It returns the
+// device-mapper devices that the instance-managers created, by node, and
+// for each node in the order of the files and lines.
+//
+// No line of an instance-manager log is an event yet. So every line that
+// mentions the volume is a line left out.
+//
+// A pod log whose node is not known gives no device-mapper devices,
+// because the device names of a node mean nothing on another node. Its
+// lines still count as lines left out.
+func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, map[string][]kernel.DeviceMapperDevice, error) {
+	logs := LogSource{Logs: source.Logs{Source: event.SourceIM, Files: []source.LogFile{}}}
+	files, err := instancemanager.LogFiles(b)
+	if err != nil {
+		return logs, nil, err
+	}
+
+	devices := map[string][]kernel.DeviceMapperDevice{}
+	var tracker *instancemanager.DMTracker
+	var tracked instancemanager.LogFile // a file of the instance-manager that tracker follows
+	collect := func() {
+		if tracker == nil {
+			return
+		}
+		for _, d := range tracker.Devices() {
+			devices[d.Node] = append(devices[d.Node], kernel.DeviceMapperDevice{
+				Device: d.Device, Name: d.Name, From: d.Start.Time, To: d.End.Time,
+			})
+		}
+	}
+
+	for _, file := range files {
+		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node, Skip: file.Skip})
+		if file.Skip != "" {
+			continue
+		}
+
+		// The tracker follows the devices of one instance-manager. A node
+		// has one instance-manager for each data engine. Start a new
+		// tracker when the file is the first one of an instance-manager.
+		if tracker == nil || file.Node != tracked.Node || file.DataEngine != tracked.DataEngine {
+			collect()
+			tracker = nil
+			if file.Node != "" {
+				tracker, tracked = instancemanager.NewDMTracker(file.Node), file
+			}
+		}
+
+		err := b.ReadLines(file.Path, func(line bundle.Line) error {
+			if tracker != nil {
+				if entry, parsed := instancemanager.Parse(line.Text); parsed {
+					tracker.Add(entry, line.File, line.Number)
+				}
+			}
+			if v.MentionedIn(line.Text) {
+				logs.LinesLeftOut++
+			}
+			return nil
+		})
+		if err != nil {
+			return logs, nil, err
+		}
+	}
+	collect()
+	return logs, devices, nil
+}
+
 // readKernelLogs reads the system log of each node and returns the events
 // of the volume, in the order of the files and lines.
+//
+// deviceMapperDevices has the device-mapper devices of each node. With
+// them, a kernel line about such a device can be an event of the volume.
 //
 // It also returns the lines where the kernel says that it did not write
 // some lines about failed I/O or about a filesystem, in the same order.
 // These lines are about the node, and not about the volume.
-func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, []KernelDropped, error) {
+func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map[string][]kernel.DeviceMapperDevice) (LogSource, []event.Event, []KernelDropped, error) {
 	notLinked, fromOtherPrograms := 0, 0
 	logs := LogSource{
 		Logs:                   source.Logs{Source: event.SourceKernel, Files: []source.LogFile{}},
@@ -293,6 +376,7 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Eve
 		//     the files before it can be out of date.
 		if file.Node != node || file.Skip != "" {
 			node, tracker = file.Node, kernel.NewTracker(v)
+			tracker.SetDeviceMapperDevices(deviceMapperDevices[file.Node])
 		}
 		if file.Skip != "" {
 			continue

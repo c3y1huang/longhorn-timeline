@@ -15,6 +15,7 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
 	"github.com/c3y1huang/longhorn-timeline/internal/source"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/instancemanager"
 )
 
 const (
@@ -130,8 +131,8 @@ func TestBuild(t *testing.T) {
 		t.Errorf("Objects =\n%+v\nwant\n%+v", got.Objects, wantObjects)
 	}
 
-	if len(got.LogSources) != 2 {
-		t.Fatalf("LogSources has %d entries, want 2", len(got.LogSources))
+	if len(got.LogSources) != 3 {
+		t.Fatalf("LogSources has %d entries, want 3", len(got.LogSources))
 	}
 	managerLogs := got.LogSources[0]
 	wantFiles := []source.LogFile{{Path: logA, Node: "node-1"}, {Path: logB, Node: "node-2"}}
@@ -170,7 +171,9 @@ func TestShowOnly(t *testing.T) {
 	}{
 		{"one source", []event.Source{event.SourceManager}, []event.Source{event.SourceManager}, []string{"vol-1", "vol-1"}},
 		{"a source given twice", []event.Source{event.SourceKernel, event.SourceKernel}, []event.Source{event.SourceKernel}, []string{"nvme1"}},
-		{"all sources in another order", []event.Source{event.SourceKernel, event.SourceManager}, Sources, []string{"vol-1", "nvme1", "vol-1"}},
+		{"two sources in another order", []event.Source{event.SourceKernel, event.SourceManager}, []event.Source{event.SourceManager, event.SourceKernel}, []string{"vol-1", "nvme1", "vol-1"}},
+		{"all sources", []event.Source{event.SourceIM, event.SourceKernel, event.SourceManager}, Sources, []string{"vol-1", "nvme1", "vol-1"}},
+		{"a source without events", []event.Source{event.SourceIM}, []event.Source{event.SourceIM}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -327,6 +330,131 @@ func TestBuildSkippedFileBetweenKernelLogs(t *testing.T) {
 	}
 }
 
+// imPodYAML is the pod of an instance-manager, with its data engine.
+func imPodYAML(name, node, dataEngine string) string {
+	return "- metadata:\n    labels:\n      longhorn.io/data-engine: " + dataEngine + "\n    name: " + name + "\n  spec:\n    nodeName: " + node + "\n"
+}
+
+// imLine is a line of an instance-manager log. clock is the time of day,
+// for example 07:24:39.
+func imLine(clock, message, fields string) string {
+	return `[longhorn-instance-manager] time="2026-11-25T` + clock + `Z" level=info msg="` + message + `"` + fields
+}
+
+// The instance-manager writes these two lines when it creates the
+// device-mapper device of a volume. The second line has the number: 254:0
+// is dm-0.
+func creatingDMDevice(clock, name string) string {
+	return imLine(clock, "Creating linear dm device for NVMe/TCP initiator", " controllerName=nvme1 name="+name+" namespaceName=nvme1n1")
+}
+
+func creatingDeviceNode(clock, name, numbers string) string {
+	return imLine(clock, "Creating device /dev/longhorn/"+name+" "+numbers, "")
+}
+
+// mountedLine is the kernel line of node-1 after a mount of a filesystem
+// on the device.
+func mountedLine(clock, device string) string {
+	return "2026-11-25T" + clock + ".000000+00:00 node-1 kernel: [T300] EXT4-fs (" + device +
+		"): mounted filesystem 146e959b-a551-494a-b056-eab07eaf679e r/w with ordered data mode. Quota mode: none."
+}
+
+// The kernel log names only dm-0. The instance-manager log of the node
+// says that dm-0 is the device of vol-1.
+func TestBuildDeviceMapperDevices(t *testing.T) {
+	const (
+		podLogs     = "logs/longhorn-system/"
+		v1PodLog    = podLogs + "instance-manager-v1aaa/instance-manager.log"
+		v2PodLog    = podLogs + "instance-manager-v2aaa/instance-manager.log"
+		node2PodLog = podLogs + "instance-manager-v2bbb/instance-manager.log"
+		gonePodLog  = podLogs + "instance-manager-gone/instance-manager.log"
+		oldNodeFile = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log.1"
+		nodeFile    = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log"
+	)
+	dm0Mounted := mountedLine("07:24:48", "dm-0")
+
+	files := testFiles()
+	files[podsFile] += imPodYAML("instance-manager-v1aaa", "node-1", "v1") +
+		imPodYAML("instance-manager-v2aaa", "node-1", "v2") +
+		imPodYAML("instance-manager-v2bbb", "node-2", "v2")
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		// The two lines that start the device of vol-1 are in two files.
+		"logs/instance-manager-v2.log.1": lines(creatingDMDevice("07:24:39", "vol-1")),
+		"logs/instance-manager-v2.log": lines(
+			creatingDeviceNode("07:24:39", "vol-1", "254:0"),
+			creatingDMDevice("07:25:17", "res-vol-1"),
+			creatingDeviceNode("07:25:17", "res-vol-1", "254:1"),
+			imLine("07:25:18", "Start watching instances", ""),
+		),
+		"logs/messages": lines(
+			dm0Mounted,
+			mountedLine("07:25:20", "dm-1"), // the device of res-vol-1
+			mountedLine("07:25:21", "dm-2"),
+			mountedLine("07:25:22", "dm-3"),
+		),
+	})
+	files[v1PodLog] = lines("2026-11-25T07:20:00.000000000Z " + imLine("07:20:00", "Start watching instances", ""))
+
+	// The tool reads the node file of this instance-manager, and not its
+	// pod log.
+	files[v2PodLog] = lines("2026-11-25T07:24:39.000000000Z " + creatingDMDevice("07:24:39", "vol-1"))
+
+	// The pod is not in pods.yaml, so its node is not known. Its log says
+	// that dm-2 is a device of vol-1, on some node.
+	files[gonePodLog] = lines(creatingDMDevice("07:20:00", "vol-1"), creatingDeviceNode("07:20:00", "vol-1", "254:2"))
+
+	// On node-2, dm-3 is a device of vol-1. That says nothing about dm-3
+	// on node-1.
+	files[node2PodLog] = lines(creatingDMDevice("07:20:00", "vol-1"), creatingDeviceNode("07:20:00", "vol-1", "254:3"))
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []row{
+		{"vol-1", "node-1", logA, 1, ownerLine},
+		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
+		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+		{"dm-0", "node-1", messages, 1, dm0Mounted},
+	}
+	if !slices.Equal(rows(got.Events), want) {
+		t.Fatalf("Events =\n%+v\nwant\n%+v", rows(got.Events), want)
+	}
+	mounted := got.Events[3]
+	if mounted.Source != event.SourceKernel || mounted.Kind != event.KindFilesystem || mounted.Fields["to"] != "mounted" ||
+		mounted.Fields["target"] != "vol-1" || !slices.Equal(mounted.InferredFields, []string{"target"}) {
+		t.Errorf("event = %+v, want a kernel event \"mounted\" of a filesystem with the inferred target vol-1", mounted)
+	}
+
+	// The lines about dm-2 and dm-3 are not linked. The line about dm-1 is
+	// about another volume.
+	kernelLogs := got.LogSources[1]
+	if kernelLogs.Events != 1 || *kernelLogs.LinesNotLinked != 2 {
+		t.Errorf("kernel logs: %d events, %d not linked; want 1 and 2", kernelLogs.Events, *kernelLogs.LinesNotLinked)
+	}
+
+	imLogs := got.LogSources[2]
+	wantFiles := []source.LogFile{
+		{Path: gonePodLog},
+		{Path: v1PodLog, Node: "node-1"},
+		{Path: oldNodeFile, Node: "node-1"},
+		{Path: nodeFile, Node: "node-1"},
+		{Path: v2PodLog, Node: "node-1", Skip: instancemanager.SkipNodeFileRead},
+		{Path: node2PodLog, Node: "node-2"},
+	}
+	if imLogs.Source != event.SourceIM || !slices.Equal(imLogs.Files, wantFiles) {
+		t.Errorf("im logs = %s with files\n%v\nwant im with\n%v", imLogs.Source, imLogs.Files, wantFiles)
+	}
+	// Six lines mention vol-1 in the files that the tool reads: two in the
+	// log of the pod that is gone, two in the node files, and two on
+	// node-2. The lines about res-vol-1 do not count.
+	if imLogs.Events != 0 || imLogs.LinesLeftOut != 6 || imLogs.LinesNotLinked != nil || imLogs.LinesFromOtherPrograms != nil {
+		t.Errorf("im logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 0, 6, nil, and nil",
+			imLogs.Events, imLogs.LinesLeftOut, imLogs.LinesNotLinked, imLogs.LinesFromOtherPrograms)
+	}
+}
+
 func TestBuildUnknownVolume(t *testing.T) {
 	_, err := Build(openBundle(t, testFiles()), "vol-2")
 	if err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) {
@@ -343,8 +471,8 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.LogSources) != 2 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutKernelLog == nil {
-		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutKernelLog = %#v; want two log sources and lists that are not nil",
+	if len(got.LogSources) != 3 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutKernelLog == nil {
+		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutKernelLog = %#v; want three log sources and lists that are not nil",
 			got.LogSources, got.Events, got.NodesWithoutKernelLog)
 	}
 	for _, logs := range got.LogSources {

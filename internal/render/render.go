@@ -25,7 +25,7 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 const outOfOrderNote = "* The time is earlier than a previous event from the same log file."
 
 // logSourceNotes explains three columns of the log source table.
-const logSourceNotes = `LEFT OUT        manager: log lines that mention the volume but are not events
+const logSourceNotes = `LEFT OUT        manager, im: log lines that mention the volume but are not events
                 kernel: lines about a device of the volume that are not events
 NOT LINKED      kernel lines about a device problem or a filesystem; the tool does not
                 know the volume
@@ -56,8 +56,9 @@ const kernelDroppedNote = `                 The kernel limits how many lines of 
 //	LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS
 //	manager     5      0        21      60        -           -
 //	kernel      3      1        8       0         0           6
+//	im          9      3        0       126       -           -
 //
-//	LEFT OUT        manager: log lines that mention the volume but are not events
+//	LEFT OUT        manager, im: log lines that mention the volume but are not events
 //	                kernel: lines about a device of the volume that are not events
 //	NOT LINKED      kernel lines about a device problem or a filesystem; the tool does not
 //	                know the volume
@@ -293,9 +294,10 @@ func quoteIfNeeded(value string) string {
 //	  "objects": [{"kind": "volume", "name": "vol-1", "node": "node-1"}, ...],
 //	  "logSources": [
 //	    {"source": "manager", "files": [{"path": "...", "node": "node-1"}], "events": 21, "linesLeftOut": 60},
-//	    {"source": "kernel", "files": [...], "events": 8, "linesLeftOut": 0, "linesNotLinked": 0, "linesFromOtherPrograms": 6}
+//	    {"source": "kernel", "files": [...], "events": 8, "linesLeftOut": 0, "linesNotLinked": 0, "linesFromOtherPrograms": 6},
+//	    {"source": "im", "files": [...], "events": 0, "linesLeftOut": 126}
 //	  ],
-//	  "shownSources": ["manager", "kernel"],
+//	  "shownSources": ["manager", "kernel", "im"],
 //	  "nodesWithoutKernelLog": [{"node": "node-3", "reason": "no system log"}],
 //	  "kernelDropped": [
 //	    {"time": "2026-11-25T07:40:05Z", "node": "node-2", "name": "blk_print_req_error", "lines": "I/O error", "count": 12, ...}
