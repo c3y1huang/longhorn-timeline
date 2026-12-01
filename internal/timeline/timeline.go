@@ -381,7 +381,9 @@ var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.Sour
 //  8. Check the device-mapper devices of the volume against the kernel
 //     events. See SubsystemCheck.
 //  9. Put the events in order.
-//  10. Make one event of each run of equal events. See event.Collapse.
+//  10. Say how long each restore, rebuild, recovery, and expansion took.
+//     See addDurations.
+//  11. Make one event of each run of equal events. See event.Collapse.
 //
 // Build returns an error if the volume is not in the bundle: the YAML does
 // not have it, and no log line mentions it. A volume that only the logs
@@ -445,6 +447,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	events := slices.Concat(managerEvents, kernelEvents, instanceManager.events, spdkEvents, fromYAML,
 		boots, instanceManager.starts, spdkStarts)
 	event.Sort(events)
+	addDurations(events)
 	events = event.Collapse(events, CollapseGap)
 
 	return &Timeline{
