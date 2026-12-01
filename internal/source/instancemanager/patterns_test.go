@@ -509,12 +509,14 @@ func serverLine(level, message, fields string) string {
 	return linePrefix + `time="2026-10-30T02:16:51Z" level=` + level + ` msg="` + message + `"` + fields
 }
 
-// The "failed" line is from a support bundle of Longhorn v1.14.0-dev, with
-// shorter names. The "completed" line is from the source of
+// The "started" line, the "failed" line, and the "removed" line with the
+// reason "recovery failed" are from a support bundle of Longhorn
+// v1.14.0-dev, with shorter names. The other lines are from the source of
 // longhorn-spdk-engine.
 //
-// The lines have the name of the engine frontend and the name of the
-// engine. The event is an event of the engine frontend.
+// The lines of the engine frontend have the name of the engine frontend
+// and the name of the engine. The lines of the instance-manager have a
+// name in the message only. The event is an event of the engine frontend.
 func TestMatchRecovery(t *testing.T) {
 	const unreachable = "NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery: dial tcp 10.42.2.22:20006: connect: no route to host"
 	tests := []struct {
@@ -523,14 +525,41 @@ func TestMatchRecovery(t *testing.T) {
 		wantFields map[string]string
 	}{
 		{
+			// The message says "Recovered", but the recovery starts
+			// after this line.
+			name:       "started",
+			line:       serverLine("info", "Recovered engine frontend vol-1-ef-0 for volume vol-1 from persisted record", ""),
+			wantFields: map[string]string{"to": "started"},
+		},
+		{
 			name:       "failed",
 			line:       frontendLine("vol-1-ef-0", "error", "Failed to recover engine frontend vol-1-ef-0 from host", ` error="`+unreachable+`"`),
 			wantFields: map[string]string{"to": "failed", "error": unreachable},
 		},
 		{
+			name:       "removed after it failed",
+			line:       serverLine("warning", "Removing engine frontend vol-1-ef-0 from map: recovery failed", ` error="`+unreachable+`"`),
+			wantFields: map[string]string{"to": "removed", "reason": "recovery failed", "error": unreachable},
+		},
+		{
 			name:       "completed",
 			line:       frontendLine("vol-1-ef-0", "info", "Successfully recovered engine frontend from host", ""),
 			wantFields: map[string]string{"to": "completed"},
+		},
+		{
+			name:       "removed with no device",
+			line:       serverLine("warning", "Removing engine frontend vol-1-ef-0 from map: device not found on host", ""),
+			wantFields: map[string]string{"to": "removed", "reason": "device not found on host"},
+		},
+		{
+			name:       "cancelled",
+			line:       serverLine("info", "Recovery of engine frontend vol-1-ef-0 cancelled: evicted by concurrent operation", ""),
+			wantFields: map[string]string{"to": "cancelled"},
+		},
+		{
+			name:       "superseded",
+			line:       serverLine("warning", "Engine frontend vol-1-ef-0 was superseded during recovery, cleaning up recovered resources", ""),
+			wantFields: map[string]string{"to": "superseded"},
 		},
 	}
 	for _, tt := range tests {
@@ -565,12 +594,25 @@ func TestMatchRecoveryNoEvent(t *testing.T) {
 		{"engine frontend of another volume", frontendLine("vol-2-ef-0", "error", "Failed to recover engine frontend vol-2-ef-0 from host", unreachable)},
 		{"line with the name of the engine only", modeLine("vol-1-e-0", "error", "Failed to recover engine frontend vol-1-ef-0 from host", unreachable)},
 
-		// The start of a recovery, and the end of one that failed. The
-		// instance-manager writes them, with no name in a log field.
-		{"record read", serverLine("info", "Recovered engine frontend vol-1-ef-0 for volume vol-1 from persisted record", "")},
-		{"engine frontend dropped", serverLine("warning", "Removing engine frontend vol-1-ef-0 from map: recovery failed", unreachable)},
-		{"device not found", serverLine("warning", "Removing engine frontend vol-1-ef-0 from map: device not found on host", "")},
-		{"recovery cancelled", serverLine("info", "Recovery of engine frontend vol-1-ef-0 cancelled: evicted by concurrent operation", "")},
+		// The lines of the instance-manager, with the name of an engine
+		// frontend of another volume in the message.
+		{"start for another volume", serverLine("info", "Recovered engine frontend vol-2-ef-0 for volume vol-2 from persisted record", "")},
+		{"removal for another volume", serverLine("warning", "Removing engine frontend vol-2-ef-0 from map: recovery failed", unreachable)},
+
+		// A pattern with nameInMessage does not look at the log fields.
+		// This line has the engine of vol-1 in a field, and the engine
+		// frontend of another volume in the message.
+		{"start for another volume, with the engine of this one", modeLine("vol-1-e-0", "info", "Recovered engine frontend vol-2-ef-0 for volume vol-2 from persisted record", "")},
+
+		{"removal for another reason", serverLine("warning", "Removing engine frontend vol-1-ef-0 from map: not needed", "")},
+
+		// These lines do not start a recovery.
+		{"all recoveries", serverLine("info", "Recovering 1 engine frontend(s) from persisted records", "")},
+		{"recovery skipped", serverLine("info", "Engine frontend vol-1-ef-0 already exists in map, skipping recovery", "")},
+
+		// These lines are not only about a recovery.
+		{"deleting", frontendLine("vol-1-ef-0", "info", "Deleting engine frontend", "")},
+		{"deleted", frontendLine("vol-1-ef-0", "info", "Deleted engine frontend", "")},
 
 		// The error of the "failed" line has the same reason.
 		{"target not reachable", frontendLine("vol-1-ef-0", "warning", "NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery of engine frontend vol-1-ef-0, skipping reconnect retries", unreachable)},
@@ -586,6 +628,26 @@ func TestMatchRecoveryNoEvent(t *testing.T) {
 				t.Errorf("Match(%q) = %+v, want no event", tt.line, e)
 			}
 		})
+	}
+}
+
+// Every pattern has one place for the name of the object: a log field, or
+// the message alone. A pattern that takes the name from the message alone
+// must have the group "object", and must not name a log field.
+//
+// A pattern with neither objectField nor nameInMessage uses objectFields,
+// so it always has a log field.
+func TestPatternsHaveOneObjectSource(t *testing.T) {
+	for _, p := range patterns {
+		if !p.nameInMessage {
+			continue
+		}
+		if p.objectField != "" {
+			t.Errorf("the pattern %s has nameInMessage and the object field %q, want one of them", p.message, p.objectField)
+		}
+		if p.message.SubexpIndex("object") < 0 {
+			t.Errorf("the pattern %s has nameInMessage, but no group for the object", p.message)
+		}
 	}
 }
 

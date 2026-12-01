@@ -32,6 +32,14 @@ type pattern struct {
 	// means that the name is in the message.
 	objectField string
 
+	// nameInMessage says that the line has no log field with a name,
+	// and that the group "object" of the message is the only name. The
+	// instance-manager writes such lines about an engine frontend, not
+	// the engine frontend itself.
+	//
+	// A pattern sets objectField or nameInMessage, and not both.
+	nameInMessage bool
+
 	eventType event.Type
 
 	// to is the new value. Leave it empty when a group named "to" has
@@ -183,35 +191,59 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //
 // When the instance-manager starts, it looks for the engine frontends
 // that it had before, and tries to take over the NVMe device that each of
-// them left on the node. The engine frontend writes one line for the
-// result:
+// them left on the node. The lines of a recovery that fails look like
+// this:
 //
+//	msg="Recovered engine frontend vol-1-ef-0 for volume vol-1 from persisted record"
 //	msg="Failed to recover engine frontend vol-1-ef-0 from host" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0 error="NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery: ..."
-//	msg="Successfully recovered engine frontend from host" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0
+//	msg="Removing engine frontend vol-1-ef-0 from map: recovery failed" error="NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery: ..."
 //
 // The event is an event of the engine frontend, with the type "recovery".
-// These lines have the name of the engine too, so the patterns say that
-// the object is in engineFrontendName.
+// Two programs write these lines:
+//   - The engine frontend writes the result: "failed" or "completed".
+//     These lines have the name of the engine too, so the patterns say
+//     that the object is in engineFrontendName.
+//   - The instance-manager writes the other lines. They have no log field
+//     with a name, so the patterns take the name from the message. See
+//     nameInMessage.
+//
+// A recovery starts with "started", and ends in one of these ways:
+//   - "completed".
+//   - "failed", and then "removed" with the reason "recovery failed": the
+//     instance-manager drops the engine frontend. Both lines have the same
+//     error, so the timeline shows it two times.
+//   - "removed" with the reason "device not found on host". There is no
+//     "failed" before it.
+//   - "cancelled": something else took the engine frontend during the
+//     recovery. There is no "failed" before it.
+//   - "completed", and then "superseded": the recovery worked, but a new
+//     engine frontend with the same name was made during it, and the
+//     instance-manager threw the result away. So "completed" is not always
+//     the last word.
+//
+// The message of "started" says "Recovered engine frontend". Do not read
+// it as the end: the instance-manager writes it when it has read the
+// saved record of the engine frontend, before it tries the recovery.
+//
+// A recovery is "started" only for an engine frontend that has a saved
+// record. So after the instance-manager starts again, a volume can have
+// no recovery events at all.
 //
 // Some lines about a recovery are not in the list:
-//   - "Recovered engine frontend ... for volume ... from persisted
-//     record". The instance-manager writes it before the recovery, when
-//     it has read the record of the engine frontend. It is the start of a
-//     recovery, and not the end.
-//   - "Removing engine frontend ... from map: recovery failed", and the
-//     lines like it for a device that was not found, for a recovery that
-//     was cancelled, and for an engine frontend that was replaced during
-//     the recovery. The instance-manager writes them when it drops the
-//     engine frontend.
+//   - "Recovering ... engine frontend(s) from persisted records". It does
+//     not name an engine frontend.
+//   - "Engine frontend ... already exists in map, skipping recovery", and
+//     the line like it for a volume. No recovery starts.
 //   - The warnings before a recovery fails, such as "NVMe/TCP target ...
 //     is not reachable during recovery of engine frontend ...". The error
 //     of the "failed" line has the same reason.
+//   - "Deleting engine frontend" and "Deleted engine frontend". They are
+//     not only about a recovery.
 //
-// The lines of the first two kinds have no log field with a name.
-//
-// The "failed" pattern is tested against a real log. No bundle seen so
-// far has the "completed" line: it is from the source of
-// longhorn-spdk-engine, v1.14.0-dev.
+// The patterns for "started", "failed", and "removed" with the reason
+// "recovery failed" are tested against a real log. No bundle seen so far
+// has the other lines: they are from the source of longhorn-spdk-engine,
+// v1.14.0-dev.
 var patterns = []pattern{
 	{
 		message:   regexp.MustCompile(`^Starting a new full restore for backup (?P<url>\S+)$`),
@@ -290,6 +322,14 @@ var patterns = []pattern{
 	},
 
 	{
+		// The message says "Recovered", but the recovery did not start
+		// yet: the instance-manager has only read the saved record.
+		message:       regexp.MustCompile(`^Recovered engine frontend (?P<object>\S+) for volume \S+ from persisted record$`),
+		nameInMessage: true,
+		eventType:     event.TypeRecovery,
+		to:            "started",
+	},
+	{
 		message:     regexp.MustCompile(`^Failed to recover engine frontend \S+ from host$`),
 		objectField: "engineFrontendName",
 		eventType:   event.TypeRecovery,
@@ -300,6 +340,25 @@ var patterns = []pattern{
 		objectField: "engineFrontendName",
 		eventType:   event.TypeRecovery,
 		to:          "completed",
+	},
+	{
+		message:       regexp.MustCompile(`^Removing engine frontend (?P<object>\S+) from map: (?P<reason>recovery failed|device not found on host)$`),
+		nameInMessage: true,
+		eventType:     event.TypeRecovery,
+		to:            "removed",
+	},
+	{
+		message:       regexp.MustCompile(`^Recovery of engine frontend (?P<object>\S+) cancelled: evicted by concurrent operation$`),
+		nameInMessage: true,
+		eventType:     event.TypeRecovery,
+		to:            "cancelled",
+	},
+	{
+		// The line comes after "completed".
+		message:       regexp.MustCompile(`^Engine frontend (?P<object>\S+) was superseded during recovery, cleaning up recovered resources$`),
+		nameInMessage: true,
+		eventType:     event.TypeRecovery,
+		to:            "superseded",
 	},
 }
 
@@ -321,6 +380,9 @@ func modePattern(message string) pattern {
 //   - The replica that the pattern finds in the message, for a line that an
 //     engine wrote about one of its replicas. The engine and the replica
 //     must both belong to the volume.
+//   - The engine frontend that the pattern finds in the message, for a
+//     line that the instance-manager wrote with no name in a log field.
+//     See nameInMessage.
 //
 // The event has the log field "error", if the line has it.
 //
@@ -339,23 +401,26 @@ func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 			continue
 		}
 
-		name := e.Fields[p.objectField]
-		if p.objectField == "" {
-			for _, field := range objectFields {
-				if name = e.Fields[field]; name != "" {
-					break
+		// Skip the line when the object does not belong to this volume.
+		var object resolve.Object
+		if p.nameInMessage {
+			object, ok = v.Find(groups["object"])
+		} else {
+			name := e.Fields[p.objectField]
+			if p.objectField == "" {
+				for _, field := range objectFields {
+					if name = e.Fields[field]; name != "" {
+						break
+					}
 				}
 			}
+			object, ok = v.Find(name)
+			if inMessage := groups["object"]; ok && inMessage != "" {
+				object, ok = v.Find(inMessage)
+			}
 		}
-		// Skip the line when the object does not belong to this volume.
-		object, ok := v.Find(name)
 		if !ok {
 			return event.Event{}, false
-		}
-		if inMessage := groups["object"]; inMessage != "" {
-			if object, ok = v.Find(inMessage); !ok {
-				return event.Event{}, false
-			}
 		}
 
 		fields := map[string]string{}
