@@ -43,6 +43,34 @@ const volumeEvent = `^Event\(v1\.ObjectReference\{Kind:"Volume", Namespace:"[^"]
 //
 // Every event has the field "to", which is the new value.
 // An event also has the field "from" when the line gives the old value.
+//
+// # Robustness of a volume
+//
+// The longhorn-manager of the node that owns the volume writes a line
+// when it changes the robustness:
+//
+//	msg="Engine of volume dead unexpectedly, setting v.Status.Robustness to faulted" volume=vol-1
+//	msg="EngineFrontend of volume dead unexpectedly, setting v.Status.Robustness to faulted" volume=vol-1
+//	Event(... Kind:"Volume" ... Name:"vol-1" ...): type: 'Normal' reason: 'Degraded' volume vol-1 became degraded
+//	Event(... Kind:"Volume" ... Name:"vol-1" ...): type: 'Normal' reason: 'Healthy' volume vol-1 became healthy
+//
+// Some things to know about these lines:
+//   - The event does not say why a volume is faulted. The state events of
+//     the engine and of the engine frontend, a short time before, say
+//     which one is dead.
+//   - The manager writes a "faulted" line each time it looks at the
+//     volume, so there are several in a row. The timeline shows them as
+//     one event with a count.
+//   - Next to each "faulted" line is a Kubernetes event with the reason
+//     DetachedUnexpectedly and the same text. It is not in the list: it
+//     would count every change two times.
+//   - A volume can become faulted with no such line. One bundle has a
+//     volume that is faulted in the YAML, and the last line of its
+//     robustness in the log is "became degraded". So the last event is
+//     the last change that the manager wrote, and not always the
+//     robustness at the end.
+//
+// The four lines are tested against a real log.
 var patterns = []pattern{
 	{
 		name:        "instance state",
@@ -99,6 +127,25 @@ var patterns = []pattern{
 		message:   regexp.MustCompile(`^Deleted volume (?P<object>\S+)$`),
 		eventType: event.TypeState,
 		to:        "deleted",
+	},
+	{
+		name:        "volume faulted",
+		message:     regexp.MustCompile(`^(?:Engine|EngineFrontend) of volume dead unexpectedly, setting v\.Status\.Robustness to faulted$`),
+		objectField: "volume",
+		eventType:   event.TypeRobustness,
+		to:          "faulted",
+	},
+	{
+		name:      "volume degraded",
+		message:   regexp.MustCompile(volumeEvent + `reason: 'Degraded' volume \S+ became degraded$`),
+		eventType: event.TypeRobustness,
+		to:        "degraded",
+	},
+	{
+		name:      "volume healthy",
+		message:   regexp.MustCompile(volumeEvent + `reason: 'Healthy' volume \S+ became healthy$`),
+		eventType: event.TypeRobustness,
+		to:        "healthy",
 	},
 	{
 		name:        "restore started",

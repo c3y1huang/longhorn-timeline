@@ -83,6 +83,26 @@ func TestPatterns(t *testing.T) {
 			want:    event.Event{Kind: event.KindVolume, Object: "vol-1", Type: event.TypeState, Fields: map[string]string{"to": "deleted"}},
 		},
 		{
+			pattern: "volume faulted, engine dead",
+			line:    `level=warning msg="Engine of volume dead unexpectedly, setting v.Status.Robustness to faulted" func="controller.(*VolumeController).ReconcileVolumeState" file="volume_controller.go:1711" accessMode=rwo controller=longhorn-volume frontend=blockdev migratable=false node=node-1 owner=node-1 state=attached volume=vol-1`,
+			want:    event.Event{Kind: event.KindVolume, Object: "vol-1", Type: event.TypeRobustness, Fields: map[string]string{"to": "faulted"}},
+		},
+		{
+			pattern: "volume faulted, engine frontend dead",
+			line:    `level=warning msg="EngineFrontend of volume dead unexpectedly, setting v.Status.Robustness to faulted" func="controller.(*VolumeController).ReconcileVolumeState" file="volume_controller.go:1722" accessMode=rwo controller=longhorn-volume frontend=blockdev migratable=false node=node-1 owner=node-1 state=attached volume=vol-1`,
+			want:    event.Event{Kind: event.KindVolume, Object: "vol-1", Type: event.TypeRobustness, Fields: map[string]string{"to": "faulted"}},
+		},
+		{
+			pattern: "volume degraded",
+			line:    `level=info msg="Event(v1.ObjectReference{Kind:\"Volume\", Namespace:\"longhorn-system\", Name:\"vol-1\", UID:\"11111111-2222-3333-4444-555555555555\", APIVersion:\"longhorn.io/v1beta2\", ResourceVersion:\"8793\", FieldPath:\"\"}): type: 'Normal' reason: 'Degraded' volume vol-1 became degraded" func="record.(*eventBroadcasterImpl).StartLogging.func1" file="event.go:383"`,
+			want:    event.Event{Kind: event.KindVolume, Object: "vol-1", Type: event.TypeRobustness, Fields: map[string]string{"to": "degraded"}},
+		},
+		{
+			pattern: "volume healthy",
+			line:    `level=info msg="Event(v1.ObjectReference{Kind:\"Volume\", Namespace:\"longhorn-system\", Name:\"vol-1\", UID:\"11111111-2222-3333-4444-555555555555\", APIVersion:\"longhorn.io/v1beta2\", ResourceVersion:\"9120\", FieldPath:\"\"}): type: 'Normal' reason: 'Healthy' volume vol-1 became healthy" func="record.(*eventBroadcasterImpl).StartLogging.func1" file="event.go:383"`,
+			want:    event.Event{Kind: event.KindVolume, Object: "vol-1", Type: event.TypeRobustness, Fields: map[string]string{"to": "healthy"}},
+		},
+		{
 			pattern: "restore started",
 			line:    `level=info msg="Restoring backup" func="controller.(*EngineMonitor).restoreBackup" file="engine_controller.go:2193" backupTarget="nfs://backup.example:/store" backupVolume=src-vol-abc controller=longhorn-engine engine=vol-1-e-0 lastRestoredBackupName= node=node-1 requestedRestoredBackupName=backup-123`,
 			want:    event.Event{Kind: event.KindEngine, Object: "vol-1-e-0", Type: event.TypeRestore, Fields: map[string]string{"to": "started", "backup": "backup-123"}},
@@ -134,6 +154,12 @@ func TestMatchIgnoresOtherLines(t *testing.T) {
 		"event about a replica":      `level=info msg="Event(v1.ObjectReference{Kind:\"Replica\", Namespace:\"longhorn-system\", Name:\"vol-1-r-aaa\", UID:\"1\", APIVersion:\"longhorn.io/v1beta2\", ResourceVersion:\"1\", FieldPath:\"\"}): type: 'Normal' reason: 'Start' Starts vol-1-r-aaa"`,
 		"instance manager owner":     `level=info msg="Instance Manager got new owner node-1" controller=longhorn-instance-manager instanceManager=instance-manager-abc node=node-1 nodeID=node-1`,
 		"progress message":           `level=info msg="Creating new Replica" controller=longhorn-volume node=node-1 owner=node-1 replica=vol-1-r-aaa state= volume=vol-1`,
+
+		// The Kubernetes event next to a "faulted" line. The line itself
+		// is the event of the timeline.
+		"event next to a faulted line":     `level=info msg="Event(v1.ObjectReference{Kind:\"Volume\", Namespace:\"longhorn-system\", Name:\"vol-1\", UID:\"1\", APIVersion:\"longhorn.io/v1beta2\", ResourceVersion:\"1\", FieldPath:\"\"}): type: 'Warning' reason: 'DetachedUnexpectedly' Engine of volume vol-1 dead unexpectedly, setting v.Status.Robustness to faulted"`,
+		"faulted line of another volume":   `level=warning msg="Engine of volume dead unexpectedly, setting v.Status.Robustness to faulted" controller=longhorn-volume node=node-1 owner=node-1 state=attached volume=res-vol-1`,
+		"degraded event of another volume": `level=info msg="Event(v1.ObjectReference{Kind:\"Volume\", Namespace:\"longhorn-system\", Name:\"res-vol-1\", UID:\"1\", APIVersion:\"longhorn.io/v1beta2\", ResourceVersion:\"1\", FieldPath:\"\"}): type: 'Normal' reason: 'Degraded' volume res-vol-1 became degraded"`,
 	}
 	for name, line := range lines {
 		if got, ok := Match(mustParse(t, logTime+line), testVolume()); ok {

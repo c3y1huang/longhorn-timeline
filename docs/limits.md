@@ -56,6 +56,7 @@ limit.
 | A replica mode that changes to WO. | Verified in `engine.go` of longhorn-spdk-engine: no log line sets WO. | It shows "rebuild: started", which stands for the change. |
 | Kernel lines that the kernel dropped. The kernel limits how many lines of one kind it writes. | Verified in the kernel source, including the limits of each ext4 filesystem and the shared limit for mount lines. File and function not recorded yet. | It shows the "Kernel dropped" lines. Every count of failed I/O and of ext4 lines is a lower bound. |
 | Why a restore failed, when it fails right after "Restoring backup". | No bundle seen so far has a line for this. It rests on one failure in one of the four bundles. | It shows "restore: failed" with no error. |
+| A volume that becomes faulted in some other way than through a dead engine or a dead engine frontend. | No bundle seen so far has a line for this. One volume in one of the four bundles is faulted in the YAML, and the last line about its robustness says "became degraded". | It shows the changes that the manager wrote. The last robustness event is not always the robustness at the end. |
 
 ## 3. Lines whose wording says more than what happened
 
