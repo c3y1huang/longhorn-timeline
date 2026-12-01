@@ -1,6 +1,7 @@
 // Package source describes the logs that the tool reads. The packages
 // below it read them: manager reads the longhorn-manager logs, and kernel
-// reads the system log of each node.
+// reads the system log of each node. Package logline reads one line of a
+// log that a Longhorn program wrote.
 package source
 
 import "github.com/c3y1huang/longhorn-timeline/internal/event"

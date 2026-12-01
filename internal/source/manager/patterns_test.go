@@ -6,6 +6,7 @@ import (
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/logline"
 )
 
 // testVolume is vol-1 with one engine, one engine frontend, and one replica.
@@ -96,9 +97,9 @@ func TestPatterns(t *testing.T) {
 	seen := map[string]bool{}
 	for _, tt := range tests {
 		t.Run(tt.pattern, func(t *testing.T) {
-			entry, ok := ParseLine(logTime + tt.line)
+			entry, ok := logline.Parse(logTime + tt.line)
 			if !ok {
-				t.Fatal("ParseLine() returned false")
+				t.Fatal("Parse() returned false")
 			}
 			got, ok := Match(entry, testVolume())
 			if !ok {
@@ -163,11 +164,11 @@ func TestMentions(t *testing.T) {
 	}
 }
 
-func mustParse(t *testing.T, line string) Entry {
+func mustParse(t *testing.T, line string) logline.Entry {
 	t.Helper()
-	entry, ok := ParseLine(line)
+	entry, ok := logline.Parse(line)
 	if !ok {
-		t.Fatalf("ParseLine() returned false for %q", line)
+		t.Fatalf("Parse() returned false for %q", line)
 	}
 	return entry
 }

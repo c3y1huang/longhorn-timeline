@@ -12,6 +12,7 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
 	"github.com/c3y1huang/longhorn-timeline/internal/source"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/kernel"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/logline"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/manager"
 )
 
@@ -230,7 +231,7 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
-			entry, parsed := manager.ParseLine(line.Text)
+			entry, parsed := logline.Parse(line.Text)
 			if parsed {
 				if e, ok := manager.Match(entry, v); ok {
 					// Match does not know where the line came from.
@@ -243,7 +244,7 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 				// example a line from a Kubernetes library. It cannot be an
 				// event, but it can still mention the volume. Look for the
 				// volume in the whole line.
-				entry = manager.Entry{Message: line.Text}
+				entry = logline.Entry{Message: line.Text}
 			}
 
 			if manager.Mentions(entry, v) {

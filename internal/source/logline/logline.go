@@ -1,5 +1,11 @@
-// Package manager reads longhorn-manager logs.
-package manager
+// Package logline reads the log lines that Longhorn's Go programs write,
+// such as longhorn-manager.
+//
+// These programs write their log with the text format of the logrus
+// library. Package logline reads only such a line: it starts with the
+// field time, and a container runtime's timestamp can be in front of it.
+// It does not read other lines that have key=value pairs.
+package logline
 
 import (
 	"strconv"
@@ -7,7 +13,7 @@ import (
 	"time"
 )
 
-// Entry is one longhorn-manager log line, split into its parts.
+// Entry is one log line, split into its parts.
 type Entry struct {
 	Time    time.Time // when the line was written, in UTC; from time="..."
 	Level   string    // debug, info, warning, error, or fatal
@@ -18,22 +24,22 @@ type Entry struct {
 	Fields map[string]string
 }
 
-// timeKey is how every line written by longhorn-manager itself begins.
+// timeKey is how every line begins that the program itself writes.
 const timeKey = `time="`
 
-// ParseLine splits a longhorn-manager log line into its parts.
+// Parse splits a log line into its parts.
 //
 // A line looks like this:
 //
 //	time="2026-11-25T07:17:22.4734Z" level=info msg="Volume got new owner node-1" volume=vol-1
 //
 // A pod log has the container runtime's timestamp in front of each line.
-// ParseLine skips that timestamp.
+// Parse skips that timestamp.
 //
-// ParseLine returns false if the line is in another format. That is normal:
-// a manager log also contains lines from libraries, such as the Kubernetes
-// client and the HTTP server.
-func ParseLine(text string) (Entry, bool) {
+// Parse returns false if the line is in another format. That is normal:
+// a log also contains lines from libraries, such as the Kubernetes client
+// and the HTTP server in a longhorn-manager log.
+func Parse(text string) (Entry, bool) {
 	if !strings.HasPrefix(text, timeKey) {
 		_, text, _ = strings.Cut(text, " ")
 		if !strings.HasPrefix(text, timeKey) {

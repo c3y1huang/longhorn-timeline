@@ -5,6 +5,7 @@ import (
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/logline"
 )
 
 // pattern describes one log line that the timeline shows, and how to turn
@@ -122,7 +123,7 @@ var patterns = []pattern{
 //
 // Match does not know which file the line came from. The caller must set
 // the node, file, line number, and raw text of the event.
-func Match(e Entry, v *resolve.Volume) (event.Event, bool) {
+func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 	for _, p := range patterns {
 		groups := p.message.FindStringSubmatch(e.Message)
 		if groups == nil {
@@ -173,7 +174,7 @@ func Match(e Entry, v *resolve.Volume) (event.Event, bool) {
 //
 // Use it to count the lines that mention the volume but do not become
 // events. That count shows how much the timeline leaves out.
-func Mentions(e Entry, v *resolve.Volume) bool {
+func Mentions(e logline.Entry, v *resolve.Volume) bool {
 	for _, value := range e.Fields {
 		if _, ok := v.Find(value); ok {
 			return true

@@ -1,4 +1,4 @@
-package manager
+package logline
 
 import (
 	"maps"
@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestParseLine(t *testing.T) {
+func TestParse(t *testing.T) {
 	tests := []struct {
 		name string
 		line string
@@ -55,18 +55,18 @@ func TestParseLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := ParseLine(tt.line)
+			got, ok := Parse(tt.line)
 			if !ok {
-				t.Fatal("ParseLine() returned false")
+				t.Fatal("Parse() returned false")
 			}
 			if !got.Time.Equal(tt.want.Time) || got.Level != tt.want.Level || got.Message != tt.want.Message || !maps.Equal(got.Fields, tt.want.Fields) {
-				t.Errorf("ParseLine() =\n%+v\nwant\n%+v", got, tt.want)
+				t.Errorf("Parse() =\n%+v\nwant\n%+v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestParseLineOtherFormats(t *testing.T) {
+func TestParseOtherFormats(t *testing.T) {
 	lines := map[string]string{
 		"empty line":              ``,
 		"Kubernetes client line":  `2026-11-25T07:17:22.468227455Z I1125 07:17:22.468151       1 leaderelection.go:258] "Attempting to acquire leader lease..." lock="longhorn-system/lock"`,
@@ -77,8 +77,8 @@ func TestParseLineOtherFormats(t *testing.T) {
 		"text without a key":      `time="2026-11-25T07:17:31Z" level=info leftover`,
 	}
 	for name, line := range lines {
-		if got, ok := ParseLine(line); ok {
-			t.Errorf("%s: ParseLine() = %+v, want false", name, got)
+		if got, ok := Parse(line); ok {
+			t.Errorf("%s: Parse() = %+v, want false", name, got)
 		}
 	}
 }

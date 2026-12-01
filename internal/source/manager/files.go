@@ -1,3 +1,4 @@
+// Package manager reads longhorn-manager logs.
 package manager
 
 import (
