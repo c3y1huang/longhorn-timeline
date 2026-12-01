@@ -88,7 +88,8 @@ func TestTrackerFilesystemLineForms(t *testing.T) {
 }
 
 // The kernel log does not say which volume a device-mapper device belongs
-// to. The first line is from a real log.
+// to, and the tracker has no device-mapper devices. The first line is from
+// a real log.
 func TestTrackerFilesystemNotLinked(t *testing.T) {
 	run(t, append(vol1Connected(),
 		step{message: "EXT4-fs (dm-0): mounted filesystem 146e959b-a551-494a-b056-eab07eaf679e r/w with ordered data mode. Quota mode: none.", want: ResultNotLinked},

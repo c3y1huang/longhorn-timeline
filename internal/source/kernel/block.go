@@ -3,6 +3,7 @@ package kernel
 import (
 	"maps"
 	"regexp"
+	"strings"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 )
@@ -39,10 +40,14 @@ var blockDeviceSubsystem = regexp.MustCompile(`^(nvme\d+)(?:c\d+)?n\d+(?:p\d+)?$
 //	    error status.
 //
 //	Buffer I/O error on dev nvme1n1, logical block 0, async page read
+//	Buffer I/O error on dev dm-0, logical block 0, async page read
 //	    The page cache, when it could not read or write a block. On a
 //	    Longhorn volume with a filesystem, most of these lines name a
 //	    device-mapper device such as dm-0, and not an NVMe block device.
-//	    This pattern does not match those lines.
+//
+// Only the last pattern takes a device-mapper device. The other lines never
+// name the device-mapper device of a volume: the kernel writes them for the
+// NVMe block device under it, where the I/O fails.
 //
 // Each row has a pattern for the message, and the value of the event field
 // "to". The group named "device" is the name of the block device. Any other
@@ -63,21 +68,21 @@ var blockErrors = []struct {
 	{regexp.MustCompile(`^block (?P<device>` + blockDevice + `): no available path - failing I/O$`), "I/O failed"},
 	{regexp.MustCompile(`^(?P<error>.+?) error, dev (?P<device>` + blockDevice + `), sector (?P<sector>\d+) op 0x[0-9a-f]+:\((?P<op>[A-Z_]+)\) `), "I/O error"},
 	{regexp.MustCompile(`^(?P<device>` + blockDevice + `): (?P<command>[^(]+)\(0x[0-9a-f]+\) @ LBA (?P<lba>\d+), (?P<blocks>\d+) blocks, (?P<status>.+) \(sct 0x[0-9a-f]+ / sc 0x[0-9a-f]+\)`), "command failed"},
-	{regexp.MustCompile(`^Buffer I/O error on dev (?P<device>` + blockDevice + `), logical block (?P<block>\d+)(?:, (?P<op>.+))?$`), "buffer I/O error"},
+	{regexp.MustCompile(`^Buffer I/O error on dev (?P<device>` + filesystemDevice + `), logical block (?P<block>\d+)(?:, (?P<op>.+))?$`), "buffer I/O error"},
 }
 
-// blockError reads a kernel line about failed I/O on an NVMe block device.
-// It returns false if the line is not in blockErrors.
+// blockError reads a kernel line about failed I/O on a block device. It
+// returns false if the line is not in blockErrors.
 //
 // The object of the event is the block device as the line names it, for
-// example nvme1c2n1. The event has these fields:
+// example nvme1c2n1 or dm-0. The event has these fields:
 //   - "to": the value in blockErrors.
 //   - The fields of the message, such as "sector".
 //   - "target" and "snapshot", as in the events of Match. The line does
 //     not name the target, so they are in InferredFields.
 //
 // The Result is ResultNotLinked if the tool does not know which target the
-// block device belongs to.
+// block device belongs to, or which name a device-mapper device has.
 func (t *Tracker) blockError(line Line) (event.Event, Result, bool) {
 	for _, blockError := range blockErrors {
 		groups := blockError.message.FindStringSubmatch(line.Message)
@@ -96,6 +101,10 @@ func (t *Tracker) blockError(line Line) (event.Event, Result, bool) {
 			}
 		}
 
+		if strings.HasPrefix(device, deviceMapperPrefix) {
+			e, result := t.eventOnDeviceMapperDevice(line, event.KindBlockDevice, device, fields)
+			return e, result, true
+		}
 		e, result := t.eventOnBlockDevice(line, event.KindBlockDevice, device, fields)
 		return e, result, true
 	}

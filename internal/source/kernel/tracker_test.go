@@ -16,6 +16,9 @@ type step struct {
 	message string
 	want    Result
 
+	// at is the time of the line. A zero time stands for stepTime.
+	at time.Time
+
 	// The next fields are for a step that wants ResultEvent.
 	kind     event.Kind        // kind of the event; KindNVMe if empty
 	device   string            // object of the event
@@ -31,16 +34,31 @@ func removed(device, name string) string {
 	return "nvme " + device + `: Removing ctrl: NQN "` + longhornNQN + name + `"`
 }
 
-// run gives the steps to a new Tracker for the volume vol-1, in order.
-func run(t *testing.T, steps []step) {
-	t.Helper()
-	at := time.Date(2026, 11, 25, 7, 25, 17, 548123000, time.UTC)
-	tracker := NewTracker(&resolve.Volume{
+// stepTime is the time of a step that has no time of its own.
+var stepTime = time.Date(2026, 11, 25, 7, 25, 17, 548123000, time.UTC)
+
+// vol1Tracker returns a new Tracker for the volume vol-1.
+func vol1Tracker() *Tracker {
+	return NewTracker(&resolve.Volume{
 		Name:    "vol-1",
 		Objects: []resolve.Object{{Kind: event.KindVolume, Name: "vol-1", Node: "node-1"}},
 	})
+}
 
+// run gives the steps to a new Tracker for the volume vol-1, in order.
+func run(t *testing.T, steps []step) {
+	t.Helper()
+	runTracker(t, vol1Tracker(), steps)
+}
+
+// runTracker gives the steps to the tracker, in order.
+func runTracker(t *testing.T, tracker *Tracker, steps []step) {
+	t.Helper()
 	for i, s := range steps {
+		at := s.at
+		if at.IsZero() {
+			at = stepTime
+		}
 		got, result := tracker.Match(Line{Time: at, Message: s.message})
 		if result != s.want {
 			t.Errorf("step %d %q: result = %d, want %d", i, s.message, result, s.want)

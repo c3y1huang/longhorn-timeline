@@ -3,6 +3,7 @@ package kernel
 import (
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
@@ -50,6 +51,10 @@ const (
 // volume, and the lines about a filesystem on such a block device. See
 // blockErrors and filesystemChanges.
 //
+// A filesystem of an attached volume is on a device-mapper device, such as
+// dm-0. The kernel log does not say which volume that device belongs to.
+// Tracker finds those lines only after SetDeviceMapperDevices.
+//
 // To use a Tracker:
 //   - Make one Tracker for each node, because each node has its own
 //     device names.
@@ -63,6 +68,13 @@ type Tracker struct {
 	// devices is the list of connected devices. The key is the device
 	// name, for example nvme1.
 	devices map[string]connectedDevice
+
+	// deviceMapperDevices is what SetDeviceMapperDevices gave.
+	deviceMapperDevices []DeviceMapperDevice
+
+	// lastBoot is the time of the last boot line that Match read. It is
+	// zero if Match read none.
+	lastBoot time.Time
 }
 
 // connectedDevice is what a Tracker knows about a connected device.
@@ -149,14 +161,18 @@ var ignoredDeviceMessage = regexp.MustCompile(`^(?:` +
 // For a line about failed I/O on a block device, the object of the event
 // is the block device. See blockError. For a line about a filesystem, the
 // object is the device that the filesystem is on. See filesystemChange.
+// When that device is a device-mapper device, the event has the field
+// "target" only, in InferredFields. See eventOnDeviceMapperDevice.
 //
 // Match does not know which file the line came from. The caller must set
 // the node, file, line number, and raw text of the event.
 func (t *Tracker) Match(line Line) (event.Event, Result) {
 	// A boot removes every device, but the kernel does not write a line
-	// for each one.
+	// for each one. It also removes every device-mapper device. See
+	// deviceMapperName.
 	if strings.HasPrefix(line.Message, bootMessage) {
 		clear(t.devices)
+		t.lastBoot = line.Time
 		return event.Event{}, ResultNone
 	}
 	if change, ok := parseDeviceChange(line.Message); ok {

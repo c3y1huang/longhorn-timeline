@@ -82,6 +82,9 @@ func TestTrackerBlockErrorNotLinked(t *testing.T) {
 		step{message: "nvme0n1: Read(0x2) @ LBA 0, 8 blocks, Internal Error (sct 0x0 / sc 0x6) DNR ", want: ResultNotLinked},
 		step{message: "Buffer I/O error on dev nvme0n1, logical block 0, async page read", want: ResultNotLinked},
 
+		// The tracker has no device-mapper devices.
+		step{message: "Buffer I/O error on dev dm-0, logical block 0, async page read", want: ResultNotLinked},
+
 		// The devices of vol-1 are removed, so its subsystem ends.
 		step{
 			message: removed("nvme1", "volume-vol-1"), want: ResultEvent, device: "nvme1",
@@ -121,7 +124,10 @@ func TestTrackerBlockDeviceOtherMessages(t *testing.T) {
 	run(t, append(vol1Connected(),
 		step{message: "block nvme1n1: the capability attribute has been deprecated."},
 		step{message: "nvme1n1: p1 p2 p3"},
-		step{message: "Buffer I/O error on dev dm-0, logical block 0, async page read"},
+
+		// The kernel writes this line for the NVMe block device, and not
+		// for a device-mapper device.
+		step{message: "I/O error, dev dm-0, sector 0 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0"},
 		step{message: "I/O error, dev sda, sector 0 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 0"},
 	))
 }

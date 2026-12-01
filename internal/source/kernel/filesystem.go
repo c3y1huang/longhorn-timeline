@@ -97,7 +97,7 @@ var filesystemChanges = []struct {
 // false if the line is not in filesystemChanges.
 //
 // The object of the event is the device that the filesystem is on, as the
-// line names it, for example nvme1n1. The event has these fields:
+// line names it, for example dm-0 or nvme1n1. The event has these fields:
 //   - "to": the value in filesystemChanges.
 //   - "fs": the filesystem type, "ext4" or "xfs". The line about the
 //     journal does not have it.
@@ -106,9 +106,10 @@ var filesystemChanges = []struct {
 //     not name the target, so they are in InferredFields.
 //
 // The Result is ResultNotLinked in two cases:
-//   - The filesystem is on a device-mapper device. The kernel log does not
-//     say which volume such a device belongs to. This is the usual case
-//     for an attached volume.
+//   - The filesystem is on a device-mapper device, and the tool does not
+//     know the name of that device at the time of the line. This is the
+//     usual case for an attached volume when the Tracker has no
+//     device-mapper devices. See SetDeviceMapperDevices.
 //   - The filesystem is on an NVMe block device, and the tool does not
 //     know which target the block device belongs to.
 func (t *Tracker) filesystemChange(line Line) (event.Event, Result, bool) {
@@ -133,7 +134,8 @@ func (t *Tracker) filesystemChange(line Line) (event.Event, Result, bool) {
 		}
 
 		if strings.HasPrefix(device, deviceMapperPrefix) {
-			return event.Event{}, ResultNotLinked, true
+			e, result := t.eventOnDeviceMapperDevice(line, event.KindFilesystem, device, fields)
+			return e, result, true
 		}
 		e, result := t.eventOnBlockDevice(line, event.KindFilesystem, device, fields)
 		return e, result, true
