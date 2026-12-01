@@ -24,7 +24,8 @@ func fact(second int, object, to string) Event {
 }
 
 // runs describes the events as "object to line", with "xN until SECOND"
-// for a collapsed event.
+// for a collapsed event. A counter field follows, as "attempt FIRST" or
+// "attempt FIRST to LAST".
 func runs(events []Event) []string {
 	var all []string
 	for _, e := range events {
@@ -32,9 +33,23 @@ func runs(events []Event) []string {
 		if e.Count != 0 || !e.LastTime.IsZero() {
 			text += fmt.Sprintf(" x%d until %d", e.Count, e.LastTime.Minute()*60+e.LastTime.Second())
 		}
+		if attempt, ok := e.Fields["attempt"]; ok {
+			text += " attempt " + attempt
+			if last, ok := e.LastFields["attempt"]; ok {
+				text += " to " + last
+			}
+		}
 		all = append(all, text)
 	}
 	return all
+}
+
+// attempt is a fact with the counter field "attempt".
+func attempt(second int, value string) Event {
+	e := fact(second, "nvme1", "reconnect failed")
+	e.Fields["attempt"] = value
+	e.CounterFields = []string{"attempt"}
+	return e
 }
 
 func TestCollapse(t *testing.T) {
@@ -99,6 +114,35 @@ func TestCollapse(t *testing.T) {
 				fact(3, "dm-0", "I/O failed"),
 			},
 			want: []string{"dm-0 I/O failed line 1 x2 until 3", "dm-0 attached line 2", "dm-0 attached line 2"},
+		},
+		{
+			name:   "a counter field that counts up does not end the run",
+			events: []Event{attempt(1, "1/15"), attempt(2, "2/15"), attempt(3, "10/15")},
+			want:   []string{"nvme1 reconnect failed line 1 x3 until 3 attempt 1/15 to 10/15"},
+		},
+		{
+			// The program started to count again.
+			name:   "a counter field that is the same or lower starts a new run",
+			events: []Event{attempt(1, "14/15"), attempt(2, "15/15"), attempt(3, "1/15"), attempt(4, "1/15"), attempt(5, "2/15")},
+			want: []string{
+				"nvme1 reconnect failed line 1 x2 until 2 attempt 14/15 to 15/15",
+				"nvme1 reconnect failed line 3 attempt 1/15",
+				"nvme1 reconnect failed line 4 x2 until 5 attempt 1/15 to 2/15",
+			},
+		},
+		{
+			name:   "a counter field that does not start with a number starts a new run",
+			events: []Event{attempt(1, "first"), attempt(2, "second")},
+			want:   []string{"nvme1 reconnect failed line 1 attempt first", "nvme1 reconnect failed line 2 attempt second"},
+		},
+		{
+			// Only a field in CounterFields can differ.
+			name: "the same field that is not a counter field ends the run",
+			events: []Event{
+				func() Event { e := attempt(1, "1/15"); e.CounterFields = nil; return e }(),
+				func() Event { e := attempt(2, "2/15"); e.CounterFields = nil; return e }(),
+			},
+			want: []string{"nvme1 reconnect failed line 1 attempt 1/15", "nvme1 reconnect failed line 2 attempt 2/15"},
 		},
 		{
 			name:   "no events",

@@ -116,14 +116,20 @@ var deviceMessage = regexp.MustCompile(`^nvme (nvme\d+): (.*)$`)
 // Each row has a pattern for the text after the device name, and the value
 // of the event field "to". A named group such as (?P<attempt>...) is saved
 // as the event field "attempt".
+//
+// counter names a field that counts up from one line to the next. The
+// kernel writes "Failed reconnect attempt" for each attempt, with a
+// higher number each time. The timeline shows these lines as one event.
+// See event.Collapse.
 var deviceStates = []struct {
 	message *regexp.Regexp
 	to      string
+	counter string
 }{
-	{regexp.MustCompile(`^starting error recovery(?: in \d+ seconds)?$`), "error recovery"},
-	{regexp.MustCompile(`^failed nvme_keep_alive_end_io error=(?P<error>-?\d+)$`), "keep-alive failed"},
-	{regexp.MustCompile(`^Failed reconnect attempt (?P<attempt>\d+(?:/\d+)?)$`), "reconnect failed"},
-	{regexp.MustCompile(`^Successfully reconnected \(attempt (?P<attempt>\d+/\d+)\)$`), "reconnected"},
+	{message: regexp.MustCompile(`^starting error recovery(?: in \d+ seconds)?$`), to: "error recovery"},
+	{message: regexp.MustCompile(`^failed nvme_keep_alive_end_io error=(?P<error>-?\d+)$`), to: "keep-alive failed"},
+	{message: regexp.MustCompile(`^Failed reconnect attempt (?P<attempt>\d+(?:/\d+)?)$`), to: "reconnect failed", counter: "attempt"},
+	{message: regexp.MustCompile(`^Successfully reconnected \(attempt (?P<attempt>\d+/\d+)\)$`), to: "reconnected"},
 }
 
 // ignoredDeviceMessage matches the device messages that never become
@@ -222,6 +228,9 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 		}
 		e := kernelEvent(line, event.KindNVMe, device, fields)
 		e.InferredFields = inferred
+		if state.counter != "" {
+			e.CounterFields = []string{state.counter}
+		}
 		return e, ResultEvent
 	}
 

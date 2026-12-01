@@ -1,8 +1,8 @@
 package event
 
 import (
-	"maps"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -16,7 +16,8 @@ import (
 //
 // Two events are in the same run when all of these hold:
 //   - They have the same node, source, kind, object, type, fields, and
-//     inferred fields.
+//     inferred fields. A counter field can differ, if it counts up. See
+//     below.
 //   - No other event about the object is between them. The object is the
 //     kind and the name, on any node and from any source: another event
 //     about it means that something changed, so the next event starts a
@@ -27,6 +28,20 @@ import (
 //
 // An event about another object does not end a run. So a collapsed event
 // can have a LastTime that is after the time of the events that follow it.
+//
+// # Counter fields
+//
+// Some lines have a number that counts up, for example "Failed reconnect
+// attempt 3/15". The lines of all attempts are one fact: the reconnect
+// failed this many times. Such a field is in CounterFields, and a run can
+// have events with different values of it. The collapsed event then has
+// the value of the first event in Fields, and the value of the last one
+// in LastFields.
+//
+// The value must count up: the number at its start must be higher than
+// in the event before. A value that is the same or lower starts a new
+// run, because the program started to count again. So does a value that
+// does not start with a number.
 //
 // An event from the YAML of the bundle does not end a run either, and is
 // never part of one. It is not a change: it says what the object was like
@@ -55,6 +70,14 @@ func Collapse(events []Event, gap time.Duration) []Event {
 				run.Count = 1
 			}
 			run.Count++
+			// The run has its own map, so that the events that Collapse
+			// was given do not change.
+			if len(e.CounterFields) > 0 {
+				run.LastFields = make(map[string]string, len(e.CounterFields))
+				for _, field := range e.CounterFields {
+					run.LastFields[field] = e.Fields[field]
+				}
+			}
 			// An event that is out of order has an earlier time. The
 			// run then keeps the later time.
 			run.LastTime = run.lastTime()
@@ -77,9 +100,49 @@ func (e Event) lastTime() time.Time {
 	return e.LastTime
 }
 
-// sameFact reports whether two events say the same thing about the same
-// object, from the same log source on the same node.
-func sameFact(a, b Event) bool {
-	return a.Node == b.Node && a.Source == b.Source && a.Kind == b.Kind && a.Object == b.Object && a.Type == b.Type &&
-		maps.Equal(a.Fields, b.Fields) && slices.Equal(a.InferredFields, b.InferredFields)
+// sameFact reports whether an event says the same thing as a run about the
+// same object, from the same log source on the same node. run is the
+// first event of the run, with LastFields if the run has more events.
+//
+// A counter field of the event must count up from the last event of the
+// run. See Collapse.
+func sameFact(run, e Event) bool {
+	if run.Node != e.Node || run.Source != e.Source || run.Kind != e.Kind || run.Object != e.Object || run.Type != e.Type ||
+		!slices.Equal(run.InferredFields, e.InferredFields) || !slices.Equal(run.CounterFields, e.CounterFields) ||
+		len(run.Fields) != len(e.Fields) {
+		return false
+	}
+	for field, value := range e.Fields {
+		before, ok := run.Fields[field]
+		if !ok {
+			return false
+		}
+		if !slices.Contains(e.CounterFields, field) {
+			if value != before {
+				return false
+			}
+			continue
+		}
+		if last, ok := run.LastFields[field]; ok {
+			before = last
+		}
+		count, isNumber := leadingNumber(value)
+		countBefore, wasNumber := leadingNumber(before)
+		if !isNumber || !wasNumber || count <= countBefore {
+			return false
+		}
+	}
+	return true
+}
+
+// leadingNumber returns the number that a value starts with, for example
+// 3 for "3/15". It returns false if the value does not start with a
+// number.
+func leadingNumber(value string) (int, bool) {
+	end := 0
+	for end < len(value) && value[end] >= '0' && value[end] <= '9' {
+		end++
+	}
+	number, err := strconv.Atoi(value[:end])
+	return number, err == nil
 }

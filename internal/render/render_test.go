@@ -554,6 +554,22 @@ func TestTextCollapsedEvent(t *testing.T) {
 		}
 	}
 
+	// A run whose lines have the same time as the text shows it has
+	// no "until". A counter field has its first and its last value.
+	counted := event.Event{
+		Time: at("07:40:00.0001"), Node: "node-1", Source: event.SourceKernel, Kind: event.KindNVMe, Object: "nvme1",
+		Type: event.TypeState, Fields: map[string]string{"to": "reconnect failed", "attempt": "1/15"},
+		CounterFields: []string{"attempt"}, LastFields: map[string]string{"attempt": "15/15"},
+		Count: 15, LastTime: at("07:40:00.0009"),
+	}
+	out.Reset()
+	if err := Text(&out, testTimeline([]event.Event{counted})); err != nil {
+		t.Fatal(err)
+	}
+	if want := "  state: reconnect failed, attempt=1/15 to 15/15 (15 times)\n"; !strings.HasSuffix(out.String(), want) {
+		t.Errorf("Text() =\n%s\nwant it to end with\n%s", out.String(), want)
+	}
+
 	// JSON has the count and the last time of that event only. The log
 	// files have a last time of their own.
 	out.Reset()

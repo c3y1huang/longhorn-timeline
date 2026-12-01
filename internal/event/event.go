@@ -82,6 +82,18 @@ type Event struct {
 	// For example: ["port"].
 	InferredFields []string `json:"inferredFields,omitempty"`
 
+	// CounterFields lists the Fields that count up from one log line to
+	// the next, for example the attempt 3/15 of a reconnect. Two events
+	// that differ only in these fields say the same thing again, so
+	// Collapse makes one event of them.
+	// For example: ["attempt"].
+	CounterFields []string `json:"counterFields,omitempty"`
+
+	// LastFields has the values of the CounterFields in the last event
+	// of a run. Fields has the values of the first one. Collapse sets
+	// it, for an event that stands for a run only.
+	LastFields map[string]string `json:"lastFields,omitempty"`
+
 	File string `json:"file"` // path of the log file in the bundle; for the source yaml, of the YAML file
 	Line int    `json:"line"` // line number in File; 0 for the source yaml
 	Raw  string `json:"raw"`  // the log line as written; empty for the source yaml

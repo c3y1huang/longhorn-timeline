@@ -191,7 +191,9 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //   - A * after the time marks an event that has OutOfOrder set.
 //   - An event that stands for a run of equal events ends with the number
 //     of log lines and the time of the last one, for example
-//     "(7 times until 2026-11-25T07:35:05.555Z)". See event.Collapse. The
+//     "(7 times until 2026-11-25T07:35:05.555Z)". It is "(7 times)" if
+//     the last time is the same as the first one in this form. See
+//     event.Collapse. The
 //     "Events" line then also has the number of log lines, for example
 //     "Events:   28 (from 35 log lines)". The EVENTS column of the log
 //     source table always counts log lines.
@@ -273,15 +275,15 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	fmt.Fprintln(table, "TIME\tNODE\tSOURCE\tKIND\tOBJECT\tCHANGE")
 	for _, e := range t.Events {
 		timeText := e.Time.UTC().Format(timeFormat)
-		if e.OutOfOrder {
-			timeText += "*"
-		}
 		changed := change(e)
 		if e.Source == event.SourceYAML {
 			changed += inYAMLNote
 		}
 		if e.Count > 1 {
-			changed += fmt.Sprintf(" (%d times until %s)", e.Count, e.LastTime.UTC().Format(timeFormat))
+			changed += " (" + times(e, timeText) + ")"
+		}
+		if e.OutOfOrder {
+			timeText += "*"
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", timeText, e.Node, e.Source, e.Kind, e.Object, changed)
 	}
@@ -294,6 +296,20 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		return err
 	}
 	return nil
+}
+
+// times says how many log lines a collapsed event stands for, and when the
+// last one was: "7 times until 2026-11-25T07:35:05.555Z".
+//
+// It is "7 times" only if the last time is the same as the first one in
+// the form that the text shows. firstTime is the time of the event as
+// Text prints it, without the mark for an event that is out of order.
+func times(e event.Event, firstTime string) string {
+	lastTime := e.LastTime.UTC().Format(timeFormat)
+	if lastTime == firstTime {
+		return fmt.Sprintf("%d times", e.Count)
+	}
+	return fmt.Sprintf("%d times until %s", e.Count, lastTime)
 }
 
 // logsEnd says when the logs of a log source end, for the LOGS END column.
@@ -456,6 +472,8 @@ func objectCounts(objects []resolve.Object) string {
 //   - The other fields as key=value, in alphabetical order. A field in
 //     InferredFields has "(inferred)" after it. A long value is
 //     shortened. See shorten.
+//   - A counter field of a run of events has the first and the last
+//     value: "attempt=1/15 to 15/15". See event.Collapse.
 //
 // For example: "state: attached, node=node-1".
 func change(e event.Event) string {
@@ -475,6 +493,9 @@ func change(e event.Event) string {
 			continue
 		}
 		part := key + "=" + quoteIfNeeded(shorten(e.Fields[key]))
+		if last, ok := e.LastFields[key]; ok {
+			part += " to " + quoteIfNeeded(shorten(last))
+		}
 		if slices.Contains(e.InferredFields, key) {
 			part += " (inferred)"
 		}
