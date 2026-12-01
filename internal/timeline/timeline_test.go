@@ -650,9 +650,10 @@ func TestBuildDeviceEndsAtBoot(t *testing.T) {
 	}
 }
 
-// The logs have a boot of node-1, and the starts of four
-// instance-managers. The list has them by node and time, so the
-// instance-manager that starts after the boot comes after the boot. They
+// The logs have a boot of node-1, the starts of four
+// instance-managers, and a start of an spdk_tgt. The list has them by
+// node and time, so the processes that start after the boot come after
+// the boot. They
 // are not events.
 func TestBuildStarts(t *testing.T) {
 	const (
@@ -661,6 +662,7 @@ func TestBuildStarts(t *testing.T) {
 		node2PodLog = podLogs + "instance-manager-v2bbb/instance-manager.log"
 		gonePodLog  = podLogs + "instance-manager-gone/instance-manager.log"
 		nodeFile    = "nodes/node-1.zip/node-1/logs/instance-manager-v2.log"
+		spdkLog     = "nodes/node-1.zip/node-1/logs/spdk_tgt.log"
 
 		boot = `2026-11-25T07:10:00.000000+00:00 node-1 kernel: [    T0] Linux version 6.12.0-160000.40-default (geeko@buildhost)`
 	)
@@ -683,6 +685,10 @@ func TestBuildStarts(t *testing.T) {
 			"warning: GOCOVERDIR not set, no coverage data emitted",
 			start("07:10:11.5"),
 		),
+		"logs/spdk_tgt.log": lines(
+			"[2026-11-25 07:10:10.250000] Starting SPDK v26.05 git sha1 f2ef3804e / DPDK 26.03.0 initialization...",
+			"[2026-11-25 07:10:10.300000] app.c: 993:spdk_app_start: *NOTICE*: Total cores available: 1",
+		),
 	})
 	// vol-1 has the data engine v2. This instance-manager cannot have it.
 	files[v1PodLog] = lines("2026-11-25T07:10:10.000000000Z " + start("07:10:10"))
@@ -703,6 +709,7 @@ func TestBuildStarts(t *testing.T) {
 		{Time: day(7, 5, 0, 0), Source: event.SourceIM, File: gonePodLog, Line: 1},
 		{Time: day(7, 0, 0, 0), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: nodeFile, Line: 2},
 		{Time: day(7, 10, 0, 0), Node: "node-1", Source: event.SourceKernel, File: messages, Line: 1},
+		{Time: day(7, 10, 10, 250), Node: "node-1", Source: event.SourceSPDK, File: spdkLog, Line: 1},
 		{Time: day(7, 10, 11, 500), Node: "node-1", Source: event.SourceIM, DataEngine: "v2", File: nodeFile, Line: 5},
 		{Time: day(6, 0, 0, 0), Node: "node-2", Source: event.SourceIM, DataEngine: "v2", File: node2PodLog, Line: 1},
 	}

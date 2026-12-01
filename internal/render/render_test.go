@@ -380,6 +380,7 @@ No kernel log:  node-3 (no system log)
 
 Started:                im      2026-11-25T07:05:00.000Z
                 node-1  kernel  2026-11-25T07:10:00.000Z
+                node-1  spdk    2026-11-25T07:10:10.250Z
                 node-1  im v2   2026-11-25T07:10:11.500Z
                 node-2  im v2   2026-11-25T06:00:00.000Z
 
@@ -391,6 +392,7 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	tl.Starts = []timeline.Start{
 		{Time: at("07:05:00"), Source: event.SourceIM},
 		{Time: at("07:10:00"), Node: "node-1", Source: event.SourceKernel},
+		{Time: at("07:10:10.25"), Node: "node-1", Source: event.SourceSPDK},
 		{Time: at("07:10:11.5"), Node: "node-1", Source: event.SourceIM, DataEngine: "v2"},
 		{Time: at("06:00:00"), Node: "node-2", Source: event.SourceIM, DataEngine: "v2"},
 	}

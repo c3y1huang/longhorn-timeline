@@ -62,12 +62,14 @@ type Timeline struct {
 	// order of the lines in its system log. ShowOnly does not change it.
 	KernelDropped []KernelDropped `json:"kernelDropped"`
 
-	// Starts lists the times when a node booted, and when an
-	// instance-manager process started. They are about a node, and not
+	// Starts lists the times when a node booted, when an
+	// instance-manager process started, and when an spdk_tgt process
+	// started. They are about a node, and not
 	// about the volume, so they are not in Events. But they explain
 	// events: a boot removes every device of the node, and an
 	// instance-manager that starts has lost its engines, engine
-	// frontends, and replicas.
+	// frontends, and replicas. An spdk_tgt that starts has lost every
+	// target and every connection.
 	//
 	// The list is in the order of the nodes, and for each node in the
 	// order of time. So the instance-manager that starts after a boot
@@ -98,12 +100,16 @@ type Start struct {
 	//     kernel writes after a boot.
 	//   - im: an instance-manager process started. The line is the first
 	//     line that the process writes. See instancemanager.IsStart.
+	//   - spdk: an spdk_tgt process started. The line is the first line
+	//     that the process writes. See spdk.IsStart.
 	//
 	// The list has the instance-managers of the data engine of the
 	// volume, and the ones whose data engine is not known. A node has
-	// one instance-manager for each data engine.
+	// one instance-manager for each data engine. The list has the
+	// spdk_tgt processes only for a volume of the v2 data engine: the
+	// other volumes do not use spdk_tgt.
 	//
-	// The list does not say why an instance-manager started. It has
+	// The list does not say why a process started. It has
 	// every start that the logs have, also the first one after Longhorn
 	// was installed. A node file has the starts of the processes before
 	// the last one, but a pod log starts with its container, so an
@@ -112,8 +118,8 @@ type Start struct {
 	Source event.Source `json:"source"`
 
 	// DataEngine is the data engine of the instance-manager, v1 or v2.
-	// It is empty for a boot, and for an instance-manager whose data
-	// engine is not known.
+	// It is empty for a boot, for an spdk_tgt, and for an
+	// instance-manager whose data engine is not known.
 	DataEngine string `json:"dataEngine,omitempty"`
 
 	File string `json:"file"` // path of the log file in the bundle
@@ -334,7 +340,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	spdkLogs, spdkEvents, err := readSPDKLogs(b, v)
+	spdkLogs, spdkEvents, spdkStarts, err := readSPDKLogs(b, v)
 	if err != nil {
 		return nil, err
 	}
@@ -357,8 +363,8 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	events = event.Collapse(events, CollapseGap)
 
 	// The sort keeps two starts of a node with the same time in the
-	// order: boot, then instance-manager.
-	starts := append(append([]Start{}, boots...), instanceManager.starts...)
+	// order: boot, then instance-manager, then spdk_tgt.
+	starts := append(append(append([]Start{}, boots...), instanceManager.starts...), spdkStarts...)
 	slices.SortStableFunc(starts, func(x, y Start) int {
 		return cmp.Or(cmp.Compare(x.Node, y.Node), x.Time.Compare(y.Time))
 	})
@@ -697,14 +703,18 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 // readSPDKLogs reads the spdk_tgt log of each node and returns the events
 // of the volume, in the order of the files and lines. Every other line
 // that mentions the volume is a line left out.
-func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, error) {
+//
+// The starts of the spdk_tgt processes are the last result, in the same
+// order. They are there only if the volume can use spdk_tgt. See Start.
+func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, []Start, error) {
 	logs := LogSource{Logs: source.Logs{Source: event.SourceSPDK, Files: []source.LogFile{}}}
 	files, err := spdk.LogFiles(b)
 	if err != nil {
-		return logs, nil, err
+		return logs, nil, nil, err
 	}
 
 	var events []event.Event
+	var starts []Start
 	for _, file := range files {
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
@@ -713,6 +723,15 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 			// of an answer. See spdk.ParseLine.
 			spdkLine, parsed := spdk.ParseLine(line.Text)
 			if !parsed {
+				return nil
+			}
+			if spdk.IsStart(spdkLine) {
+				if v.DataEngine == spdk.DataEngine {
+					starts = append(starts, Start{
+						Time: spdkLine.Time, Node: file.Node, Source: event.SourceSPDK,
+						File: line.File, Line: line.Number,
+					})
+				}
 				return nil
 			}
 			if e, ok := spdk.Match(spdkLine, v); ok {
@@ -725,11 +744,11 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 			return nil
 		})
 		if err != nil {
-			return logs, nil, err
+			return logs, nil, nil, err
 		}
 	}
 	logs.Events = len(events)
-	return logs, events, nil
+	return logs, events, starts, nil
 }
 
 // hasKernelLog reports whether the tool read a system log file of the

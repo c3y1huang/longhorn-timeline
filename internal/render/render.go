@@ -139,7 +139,7 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //     about failed I/O or about a filesystem. See kernelDropped.
 //   - The "Started" lines come after the "Kernel dropped" lines. They
 //     are left out if the logs have no boot of a node and no start of an
-//     instance-manager. See started.
+//     instance-manager or of an spdk_tgt. See started.
 //   - A * after the time marks an event that has OutOfOrder set.
 //   - An event that stands for a run of equal events ends with the number
 //     of log lines and the time of the last one, for example
@@ -310,10 +310,12 @@ func kernelDropped(records []timeline.KernelDropped) string {
 // A line has the node, what started, and the time:
 //
 //	Started:        node-1  kernel  2026-11-25T07:10:00.000Z
+//	                node-1  spdk    2026-11-25T07:10:10.250Z
 //	                node-1  im v2   2026-11-25T07:10:11.500Z
 //
 // "kernel" is a boot of the node. "im" is a start of an instance-manager
-// process, with its data engine if it is known. They are the names of the
+// process, with its data engine if it is known. "spdk" is a start of an
+// spdk_tgt process. They are the names of the
 // log sources that the lines are from. See timeline.Start.
 //
 // The lines are in the order of the list: by node, and then by time. So
