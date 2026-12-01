@@ -44,7 +44,9 @@ const (
 // a line removes it. With the list, Tracker knows that the second line is
 // about vol-1.
 //
-// Tracker also knows the subsystem of each device. See subsystemOf.
+// Tracker also knows the subsystem of each device. See subsystemOf. With
+// it, Tracker finds the lines about failed I/O on a block device of the
+// volume. See blockErrors.
 //
 // To use a Tracker:
 //   - Make one Tracker for each node, because each node has its own
@@ -120,16 +122,6 @@ var ignoredDeviceMessage = regexp.MustCompile(`^(?:` +
 	`Property Set error: -?\d+, offset 0x[0-9a-f]+` +
 	`)$`)
 
-// blockDeviceError matches a message about failed I/O on a block device:
-//
-//	block nvme0n1: no available path - failing I/O
-//	block nvme0n1: no usable path - requeuing I/O
-//	Buffer I/O error on dev nvme0n1, logical block 0, async page read
-//
-// nvme0n1 is the name of a block device. It is not a device name such as
-// nvme1, and the tool has no rule yet to find the device from it.
-var blockDeviceError = regexp.MustCompile(`^(?:block nvme\d+n\d+: no (?:available|usable) path |Buffer I/O error on dev nvme\d+n\d+,)`)
-
 // Match reads one kernel line. If the line is an event of the volume, Match
 // returns the event and ResultEvent. If not, the Result says why.
 //
@@ -141,11 +133,19 @@ var blockDeviceError = regexp.MustCompile(`^(?:block nvme\d+n\d+: no (?:availabl
 //   - "snapshot": the snapshot name, when the target is a snapshot of a
 //     replica.
 //   - "addr": the address of the target, in a "connected" event only.
+//   - "subsystem": the subsystem of the device, in a "connected" event
+//     only. The block device of the target has its name from the
+//     subsystem: the subsystem nvme1 has the block device nvme1n1.
 //   - The fields of the message, such as "attempt".
 //
-// Only a line that connects or removes a device names the target. For any
-// other line, Match copies "target" and "snapshot" from its list of
-// devices, and names them in InferredFields.
+// InferredFields names the fields that are not in the line:
+//   - "subsystem". See subsystemOf.
+//   - "target" and "snapshot", for a line that does not connect or remove
+//     a device. Only those two lines name the target. For any other line,
+//     Match takes the target from its list of devices.
+//
+// For a line about failed I/O on a block device, the object of the event
+// is the block device. See blockError.
 //
 // Match does not know which file the line came from. The caller must set
 // the node, file, line number, and raw text of the event.
@@ -159,8 +159,8 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 	if change, ok := parseDeviceChange(line.Message); ok {
 		return t.deviceChanged(line, change)
 	}
-	if blockDeviceError.MatchString(line.Message) {
-		return event.Event{}, ResultNotLinked
+	if e, result, ok := t.blockError(line); ok {
+		return e, result
 	}
 
 	m := deviceMessage.FindStringSubmatch(line.Message)
@@ -192,7 +192,7 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 				fields[group] = groups[i]
 			}
 		}
-		e := deviceEvent(line, device, fields)
+		e := kernelEvent(line, event.KindNVMe, device, fields)
 		e.InferredFields = inferred
 		return e, ResultEvent
 	}
@@ -208,6 +208,7 @@ func (t *Tracker) Match(line Line) (event.Event, Result) {
 // deviceChanged updates the list of devices after a device was connected
 // or removed. It returns an event if the target belongs to the volume.
 func (t *Tracker) deviceChanged(line Line, change deviceChange) (event.Event, Result) {
+	subsystem := ""
 	if change.to == deviceConnected {
 		// Match empties the list at a boot. With that rule, a device that
 		// a line connects is never on the list, in any bundle seen so far.
@@ -215,10 +216,8 @@ func (t *Tracker) deviceChanged(line Line, change deviceChange) (event.Event, Re
 		// If a device is on the list, the new target replaces the old one
 		// and the old target is lost. Later lines for the device then go
 		// to the new target.
-		t.devices[change.device] = connectedDevice{
-			nqn:       change.nqn,
-			subsystem: t.subsystemOf(change.device, change.nqn),
-		}
+		subsystem = t.subsystemOf(change.device, change.nqn)
+		t.devices[change.device] = connectedDevice{nqn: change.nqn, subsystem: subsystem}
 	} else {
 		delete(t.devices, change.device)
 	}
@@ -231,7 +230,12 @@ func (t *Tracker) deviceChanged(line Line, change deviceChange) (event.Event, Re
 	if change.addr != "" {
 		fields["addr"] = change.addr
 	}
-	return deviceEvent(line, change.device, fields), ResultEvent
+	e := kernelEvent(line, event.KindNVMe, change.device, fields)
+	if subsystem != "" {
+		fields["subsystem"] = subsystem
+		e.InferredFields = []string{"subsystem"}
+	}
+	return e, ResultEvent
 }
 
 // subsystemOf returns the subsystem of a device that a line connects to
@@ -258,12 +262,16 @@ func (t *Tracker) deviceChanged(line Line, change deviceChange) (event.Event, Re
 // The result is the name of the device that the subsystem has its number
 // from, for example nvme1.
 //
-// subsystemOf is wrong in one case. The kernel writes "Removing ctrl" when
-// it starts to remove a device, and the subsystem ends a short time later.
-// If the last device of a subsystem is removed and a new device connects
-// to the same target in that time, the new device joins the old subsystem.
-// subsystemOf starts a new subsystem for it. No bundle seen so far shows
-// this case.
+// subsystemOf is wrong in two cases:
+//
+//   - The kernel writes "Removing ctrl" when it starts to remove a device,
+//     and the subsystem ends a short time later. If the last device of a
+//     subsystem is removed and a new device connects to the same target in
+//     that time, the new device joins the old subsystem. subsystemOf starts
+//     a new subsystem for it. No bundle seen so far shows this case.
+//   - The node does not use NVMe multipath (nvme_core.multipath=N). The
+//     kernel then names a block device after its own device, and the
+//     subsystem has no meaning for the name. See targetOfBlockDevice.
 func (t *Tracker) subsystemOf(device, nqn string) string {
 	for name, other := range t.devices {
 		// All devices with the same NQN are in the same subsystem, so the
@@ -291,13 +299,13 @@ func (t *Tracker) targetFields(nqn string) (fields map[string]string, names []st
 	return map[string]string{"target": target.Name, "snapshot": snapshot}, []string{"snapshot", "target"}, true
 }
 
-// deviceEvent returns an event about an NVMe device.
-func deviceEvent(line Line, device string, fields map[string]string) event.Event {
+// kernelEvent returns an event about an NVMe device or a block device.
+func kernelEvent(line Line, kind event.Kind, object string, fields map[string]string) event.Event {
 	return event.Event{
 		Time:   line.Time,
 		Source: event.SourceKernel,
-		Kind:   event.KindNVMe,
-		Object: device,
+		Kind:   kind,
+		Object: object,
 		Type:   event.TypeState,
 		Fields: fields,
 	}

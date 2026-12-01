@@ -17,6 +17,7 @@ type step struct {
 	want    Result
 
 	// The next fields are for a step that wants ResultEvent.
+	kind     event.Kind        // kind of the event; KindNVMe if empty
 	device   string            // object of the event
 	fields   map[string]string // fields of the event
 	inferred []string          // InferredFields of the event
@@ -52,8 +53,12 @@ func run(t *testing.T, steps []step) {
 			t.Errorf("step %d %q:\n got device %s, fields %v, inferred %v\nwant device %s, fields %v, inferred %v",
 				i, s.message, got.Object, got.Fields, got.InferredFields, s.device, s.fields, s.inferred)
 		}
-		if !got.Time.Equal(at) || got.Source != event.SourceKernel || got.Kind != event.KindNVMe || got.Type != event.TypeState {
-			t.Errorf("step %d %q: event = %+v, want time %s, source kernel, kind nvme, type state", i, s.message, got, at)
+		kind := s.kind
+		if kind == "" {
+			kind = event.KindNVMe
+		}
+		if !got.Time.Equal(at) || got.Source != event.SourceKernel || got.Kind != kind || got.Type != event.TypeState {
+			t.Errorf("step %d %q: event = %+v, want time %s, source kernel, kind %s, type state", i, s.message, got, at, kind)
 		}
 	}
 }
@@ -63,6 +68,7 @@ func run(t *testing.T, steps []step) {
 // and tries to connect again, while nvme2 connects to the same target.
 func TestTrackerFollowsDevices(t *testing.T) {
 	target := []string{"target"}
+	subsystem := []string{"subsystem"}
 	run(t, []step{
 		{message: `nvme nvme1: new ctrl: NQN "` + discoveryNQN + `", addr 10.42.1.21:20007`},
 		{message: `nvme nvme1: Removing ctrl: NQN "` + discoveryNQN + `"`},
@@ -77,7 +83,8 @@ func TestTrackerFollowsDevices(t *testing.T) {
 		{message: "nvme nvme1: mapped 4/0/0 default/read/poll queues."},
 		{
 			message: connected("nvme1", "volume-vol-1"), want: ResultEvent, device: "nvme1",
-			fields: map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013"},
+			fields:   map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013", "subsystem": "nvme1"},
+			inferred: subsystem,
 		},
 		{
 			message: "nvme nvme1: starting error recovery in 2 seconds", want: ResultEvent, device: "nvme1",
@@ -96,8 +103,10 @@ func TestTrackerFollowsDevices(t *testing.T) {
 
 		{message: "nvme nvme2: creating 4 I/O queues."},
 		{
+			// nvme2 joins the subsystem of nvme1.
 			message: connected("nvme2", "volume-vol-1"), want: ResultEvent, device: "nvme2",
-			fields: map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013"},
+			fields:   map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013", "subsystem": "nvme1"},
+			inferred: subsystem,
 		},
 		{
 			message: "nvme nvme1: Failed reconnect attempt 2", want: ResultEvent, device: "nvme1",
@@ -129,7 +138,11 @@ func TestTrackerSnapshotOfReplica(t *testing.T) {
 	run(t, []step{
 		{
 			message: connected("nvme1", "vol-1-r-501dc78a-snap-snap-0f1e2d3c"), want: ResultEvent, device: "nvme1",
-			fields: map[string]string{"to": "connected", "target": "vol-1-r-501dc78a", "snapshot": "snap-0f1e2d3c", "addr": "10.42.1.21:20013"},
+			fields: map[string]string{
+				"to": "connected", "target": "vol-1-r-501dc78a", "snapshot": "snap-0f1e2d3c",
+				"addr": "10.42.1.21:20013", "subsystem": "nvme1",
+			},
+			inferred: []string{"subsystem"},
 		},
 		{
 			message: "nvme nvme1: starting error recovery in 2 seconds", want: ResultEvent, device: "nvme1",
@@ -144,7 +157,8 @@ func TestTrackerBoot(t *testing.T) {
 	run(t, []step{
 		{
 			message: connected("nvme1", "volume-vol-1"), want: ResultEvent, device: "nvme1",
-			fields: map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013"},
+			fields:   map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013", "subsystem": "nvme1"},
+			inferred: []string{"subsystem"},
 		},
 		{message: "Linux version 6.12.0-160000.5-default (geeko@buildhost) (gcc (SUSE Linux) 15.1.1)"},
 		{message: "nvme nvme1: starting error recovery in 2 seconds", want: ResultNotLinked},
@@ -157,7 +171,8 @@ func TestTrackerLeftOut(t *testing.T) {
 	run(t, []step{
 		{
 			message: connected("nvme1", "volume-vol-1"), want: ResultEvent, device: "nvme1",
-			fields: map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013"},
+			fields:   map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013", "subsystem": "nvme1"},
+			inferred: []string{"subsystem"},
 		},
 		{message: connected("nvme2", "volume-res-vol-1")},
 
@@ -288,15 +303,4 @@ func TestTrackerSubsystem(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTrackerBlockDevice(t *testing.T) {
-	run(t, []step{
-		{message: "block nvme0n1: no available path - failing I/O", want: ResultNotLinked},
-		{message: "block nvme0n1: no usable path - requeuing I/O", want: ResultNotLinked},
-		{message: "Buffer I/O error on dev nvme0n1, logical block 0, async page read", want: ResultNotLinked},
-		{message: "block nvme0n1: the capability attribute has been deprecated."},
-		{message: "nvme0n1: p1 p2 p3"},
-		{message: "EXT4-fs (nvme0n1p2): mounted filesystem"},
-	})
 }

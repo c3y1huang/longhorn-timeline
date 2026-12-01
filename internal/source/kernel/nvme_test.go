@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -88,12 +89,12 @@ func TestTrackerDeviceChange(t *testing.T) {
 		{
 			name:    "volume",
 			message: connect("volume-vol-1") + hostNQN,
-			want:    map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013"},
+			want:    map[string]string{"to": "connected", "target": "vol-1", "addr": "10.42.1.21:20013", "subsystem": "nvme1"},
 		},
 		{
 			name:    "engine",
 			message: connect("vol-1-e-0"),
-			want:    map[string]string{"to": "connected", "target": "vol-1-e-0", "addr": "10.42.1.21:20013"},
+			want:    map[string]string{"to": "connected", "target": "vol-1-e-0", "addr": "10.42.1.21:20013", "subsystem": "nvme1"},
 		},
 		{
 			name:    "replica",
@@ -108,7 +109,10 @@ func TestTrackerDeviceChange(t *testing.T) {
 		{
 			name:    "snapshot of a replica",
 			message: connect("vol-1-r-501dc78a-snap-snap-0f1e2d3c"),
-			want:    map[string]string{"to": "connected", "target": "vol-1-r-501dc78a", "snapshot": "snap-0f1e2d3c", "addr": "10.42.1.21:20013"},
+			want: map[string]string{
+				"to": "connected", "target": "vol-1-r-501dc78a", "snapshot": "snap-0f1e2d3c",
+				"addr": "10.42.1.21:20013", "subsystem": "nvme1",
+			},
 		},
 		{
 			name:    "snapshot with another name",
@@ -140,8 +144,14 @@ func TestTrackerDeviceChange(t *testing.T) {
 			if result != ResultEvent {
 				t.Fatalf("Match() result = %d, want an event", result)
 			}
-			if len(got.InferredFields) != 0 {
-				t.Errorf("InferredFields = %v, want none", got.InferredFields)
+			// The line names every field but the subsystem, which only a
+			// "connected" event has.
+			var wantInferred []string
+			if tt.want["to"] == "connected" {
+				wantInferred = []string{"subsystem"}
+			}
+			if !slices.Equal(got.InferredFields, wantInferred) {
+				t.Errorf("InferredFields = %v, want %v", got.InferredFields, wantInferred)
 			}
 			if !maps.Equal(got.Fields, tt.want) {
 				t.Errorf("Fields = %v, want %v", got.Fields, tt.want)

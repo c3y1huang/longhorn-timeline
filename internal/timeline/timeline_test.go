@@ -31,11 +31,12 @@ const (
 	httpLine     = `2026-11-25T07:24:37.000Z 10.42.0.1 - - [25/Nov/2026:07:24:37 +0000] "GET /v1/volumes/vol-1 HTTP/1.1" 200 4096`
 	unrelated    = `2026-11-25T07:24:37.500Z time="2026-11-25T07:24:37.5Z" level=info msg="Webhook leader elected: node-2"`
 
-	// Lines of a system log. The device nvme1 is connected to vol-1.
+	// Lines of a system log. The device nvme1 is connected to vol-1. No
+	// line connects a device with the block device nvme7n1.
 	kernelConnect   = `2026-11-25T07:24:35.000000+00:00 node-1 kernel: [T100] nvme nvme1: new ctrl: NQN "nqn.2023-01.io.longhorn.spdk:volume-vol-1", addr 10.42.1.21:20013`
 	kernelRecovery  = `2026-11-25T07:24:38.500000+00:00 node-1 kernel: [    C1] nvme nvme1: starting error recovery in 2 seconds`
 	kernelLeftOut   = `2026-11-25T07:24:38.600000+00:00 node-1 kernel: nvme nvme1: rescanning namespaces.`
-	kernelNotLinked = `2026-11-25T07:24:38.700000+00:00 node-1 kernel: block nvme1n1: no available path - failing I/O`
+	kernelNotLinked = `2026-11-25T07:24:38.700000+00:00 node-1 kernel: block nvme7n1: no available path - failing I/O`
 	kernelRepeated  = `2026-11-25T07:24:38.800000+00:00 node-1 kernel: message repeated 3 times: [ block nvme1n1: no available path - failing I/O]`
 	otherProgram    = `2026-11-25T07:24:38.900000+00:00 node-1 k3s[900]: MountVolume started for volume "vol-1"`
 	otherVolume     = `2026-11-25T07:24:38.950000+00:00 node-1 k3s[900]: MountVolume started for volume "res-vol-1"`

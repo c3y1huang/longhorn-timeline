@@ -25,7 +25,8 @@ const (
 	KindEngine         Kind = "engine"
 	KindReplica        Kind = "replica"
 	KindEngineFrontend Kind = "enginefrontend"
-	KindNVMe           Kind = "nvme"
+	KindNVMe           Kind = "nvme"        // an NVMe device, for example nvme1
+	KindBlockDevice    Kind = "blockdevice" // a block device, for example nvme1n1
 )
 
 // Type is what changed.
