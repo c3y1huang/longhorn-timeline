@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
@@ -38,6 +39,8 @@ const (
 	kernelLeftOut   = `2026-11-25T07:24:38.600000+00:00 node-1 kernel: nvme nvme1: rescanning namespaces.`
 	kernelNotLinked = `2026-11-25T07:24:38.700000+00:00 node-1 kernel: block nvme7n1: no available path - failing I/O`
 	kernelRepeated  = `2026-11-25T07:24:38.800000+00:00 node-1 kernel: message repeated 3 times: [ block nvme1n1: no available path - failing I/O]`
+	kernelDropped   = `2026-11-25T07:24:38.850000+00:00 node-1 kernel: [T200] blk_print_req_error: 12 callbacks suppressed`
+	kernelOtherDrop = `2026-11-25T07:24:38.860000+00:00 node-1 kernel: net_ratelimit: 5 callbacks suppressed`
 	otherProgram    = `2026-11-25T07:24:38.900000+00:00 node-1 k3s[900]: MountVolume started for volume "vol-1"`
 	otherVolume     = `2026-11-25T07:24:38.950000+00:00 node-1 k3s[900]: MountVolume started for volume "res-vol-1"`
 	notParsed       = "\x00\x00\x00"
@@ -212,6 +215,9 @@ func TestBuildWithoutSystemLogs(t *testing.T) {
 		t.Errorf("kernel logs: %d events, lines not linked %v, lines from other programs %v; want 0 and two numbers that are 0",
 			kernelLogs.Events, kernelLogs.LinesNotLinked, kernelLogs.LinesFromOtherPrograms)
 	}
+	if got.KernelDropped == nil || len(got.KernelDropped) != 0 {
+		t.Errorf("KernelDropped = %#v, want an empty list that is not nil", got.KernelDropped)
+	}
 	want := []NodeWithoutLog{{Node: "node-1", Reason: "no system log"}, {Node: "node-2", Reason: "no system log"}}
 	if !slices.Equal(got.NodesWithoutKernelLog, want) {
 		t.Errorf("NodesWithoutKernelLog = %v, want %v", got.NodesWithoutKernelLog, want)
@@ -225,7 +231,7 @@ func TestBuildKernelLogs(t *testing.T) {
 	files[podsFile] += podYAML("instance-manager-ccc", "node-3")
 	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
 		"logs/messages-20250608": lines(kernelConnect),
-		"logs/messages":          lines(kernelRecovery, kernelLeftOut, kernelNotLinked, kernelRepeated, otherProgram, otherVolume, notParsed),
+		"logs/messages":          lines(kernelRecovery, kernelLeftOut, kernelNotLinked, kernelRepeated, otherProgram, otherVolume, notParsed, kernelDropped, kernelOtherDrop),
 		"logs/dmesg.log":         lines("[  12.345678] nvme nvme1: starting error recovery in 2 seconds"),
 	})
 	files["nodes/node-2.zip"] = nodeZip("node-2", map[string]string{
@@ -273,6 +279,17 @@ func TestBuildKernelLogs(t *testing.T) {
 	}
 	if managerLogs := got.LogSources[0]; managerLogs.Events != 3 {
 		t.Errorf("manager logs: %d events, want 3", managerLogs.Events)
+	}
+
+	// The kernel says that it dropped lines of two kinds. Only the lines
+	// about failed I/O are in the list.
+	wantDropped := []KernelDropped{{
+		Time: time.Date(2026, 11, 25, 7, 24, 38, 850000000, time.UTC), Node: "node-1",
+		Name: "blk_print_req_error", Lines: "I/O error", Count: 12,
+		File: messages, Line: 8, Raw: kernelDropped,
+	}}
+	if !slices.Equal(got.KernelDropped, wantDropped) {
+		t.Errorf("KernelDropped =\n%+v\nwant\n%+v", got.KernelDropped, wantDropped)
 	}
 
 	wantWithout := []NodeWithoutLog{

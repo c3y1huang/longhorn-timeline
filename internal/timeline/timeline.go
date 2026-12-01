@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
@@ -38,7 +39,41 @@ type Timeline struct {
 	// whatever happened on them.
 	NodesWithoutKernelLog []NodeWithoutLog `json:"nodesWithoutKernelLog"`
 
+	// KernelDropped lists the times when the kernel said that it did not
+	// write some lines about failed I/O. The events of those lines are
+	// not in the timeline, so the timeline shows fewer I/O errors than
+	// there were.
+	//
+	// The list is in the order of the nodes, and for each node in the
+	// order of the lines in its system log. ShowOnly does not change it.
+	KernelDropped []KernelDropped `json:"kernelDropped"`
+
 	Events []event.Event `json:"events"`
+}
+
+// KernelDropped is one line of a system log where the kernel says that it
+// did not write some lines about failed I/O.
+//
+// The kernel does not say which devices the lines were about. The count is
+// for all block devices of the node, so the lines can be about another
+// volume, or about a disk that Longhorn does not use. See
+// kernel.ParseDropped for the other limits of the count.
+type KernelDropped struct {
+	// Time is when the kernel wrote the line, in UTC. The kernel dropped
+	// the lines before this time.
+	Time time.Time `json:"time"`
+	Node string    `json:"node"` // node that wrote the line
+
+	// Name is the text before "callbacks suppressed" in the line. It is
+	// the name of the kernel function that writes the dropped lines, for
+	// example blk_print_req_error.
+	Name  string `json:"name"`
+	Lines string `json:"lines"` // which lines they are, in the words of the events, for example "I/O error"
+	Count int    `json:"count"` // number of lines that the kernel did not write; the real number can be higher
+
+	File string `json:"file"` // path of the log file in the bundle
+	Line int    `json:"line"` // line number in File
+	Raw  string `json:"raw"`  // the log line as written
 }
 
 // LogSource is one kind of log: its files in the bundle, and what the tool
@@ -133,7 +168,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	kernelLogs, kernelEvents, err := readKernelLogs(b, v)
+	kernelLogs, kernelEvents, kernelDropped, err := readKernelLogs(b, v)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +188,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		LogSources:            []LogSource{managerLogs, kernelLogs},
 		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
+		KernelDropped:         kernelDropped,
 		Events:                events,
 	}, nil
 }
@@ -160,8 +196,9 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 // ShowOnly removes the events that do not come from the given log sources.
 //
 // It sets ShownSources to the given sources, in the order of Sources and
-// without duplicates. LogSources does not change: it still says what the
-// tool read, including the number of events that are now hidden.
+// without duplicates. LogSources, NodesWithoutKernelLog, and KernelDropped
+// do not change: they still say what the tool read, including the number
+// of events that are now hidden.
 func (t *Timeline) ShowOnly(sources []event.Source) {
 	t.ShownSources = []event.Source{}
 	for _, s := range Sources {
@@ -219,7 +256,11 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 
 // readKernelLogs reads the system log of each node and returns the events
 // of the volume, in the order of the files and lines.
-func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, error) {
+//
+// It also returns the lines where the kernel says that it did not write
+// some lines about failed I/O, in the same order. These lines are about
+// the node, and not about the volume.
+func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event, []KernelDropped, error) {
 	notLinked, fromOtherPrograms := 0, 0
 	logs := LogSource{
 		Logs:                   source.Logs{Source: event.SourceKernel, Files: []source.LogFile{}},
@@ -228,10 +269,11 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Eve
 	}
 	files, err := kernel.LogFiles(b)
 	if err != nil {
-		return logs, nil, err
+		return logs, nil, nil, err
 	}
 
 	var events []event.Event
+	dropped := []KernelDropped{}
 	var tracker *kernel.Tracker
 	node := ""
 	for _, file := range files {
@@ -262,6 +304,14 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Eve
 					fromOtherPrograms++
 				}
 			case kernel.LineKernel:
+				if d, ok := kernel.ParseDropped(kernelLine.Message); ok {
+					dropped = append(dropped, KernelDropped{
+						Time: kernelLine.Time, Node: file.Node,
+						Name: d.Name, Lines: d.Lines, Count: d.Count,
+						File: line.File, Line: line.Number, Raw: line.Text,
+					})
+					return nil
+				}
 				e, result := tracker.Match(kernelLine)
 				switch result {
 				case kernel.ResultEvent:
@@ -277,11 +327,11 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Eve
 			return nil
 		})
 		if err != nil {
-			return logs, nil, err
+			return logs, nil, nil, err
 		}
 	}
 	logs.Events = len(events)
-	return logs, events, nil
+	return logs, events, dropped, nil
 }
 
 // nodesWithoutKernelLog returns the nodes whose kernel log the tool did not

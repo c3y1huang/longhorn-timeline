@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
@@ -29,6 +30,15 @@ const logSourceNotes = `LEFT OUT        manager: log lines that mention the volu
 NOT LINKED      kernel lines about a device problem; the tool does not know the volume
 OTHER PROGRAMS  system log lines from other programs that mention the volume; the
                 tool reads only kernel lines. Often etcd and kubelet messages.
+`
+
+// kernelDroppedNote explains the "Kernel dropped" lines.
+const kernelDroppedNote = `                 The kernel writes at most 10 lines of one kind in 5 seconds, and drops
+                 the rest. The number is for all disks of the node: the dropped lines
+                 can be about another volume, or about a disk that Longhorn does not use.
+                 The kernel dropped the lines before the reported time. The real number
+                 can be higher. "I/O requeued or failed" stands for the events
+                 "I/O requeued" and "I/O failed".
 `
 
 // Text prints a summary, then one line for each event, in the order given:
@@ -62,6 +72,9 @@ OTHER PROGRAMS  system log lines from other programs that mention the volume; th
 //   - A dash stands for a number that a log source does not have.
 //   - The "No kernel log" lines are left out if the tool read a kernel log
 //     of every node.
+//   - The "Kernel dropped" lines come after the "No kernel log" lines.
+//     They are left out if the kernel wrote every line about failed I/O.
+//     See kernelDropped.
 //   - A * after the time marks an event that has OutOfOrder set.
 //
 // Text leaves out the file, line number, and raw log line. JSON has them.
@@ -113,6 +126,7 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		}
 		notes += fmt.Sprintf("%s  %s (%s)\n", label, node.Node, node.Reason)
 	}
+	notes += kernelDropped(t.KernelDropped)
 	if _, err := io.WriteString(w, notes+"\n"); err != nil {
 		return err
 	}
@@ -144,6 +158,65 @@ func numberOrDash(number *int) string {
 		return "-"
 	}
 	return strconv.Itoa(*number)
+}
+
+// kernelDropped returns the "Kernel dropped" lines and the note that
+// explains them. It returns nothing if the list is empty.
+//
+// A long failure has many records, so the text has one line for each node
+// and each kind of line:
+//
+//	Kernel dropped:  node-2  I/O error lines         240  reported 2026-11-25T07:40:05.000Z to 2026-11-25T07:49:55.000Z
+//	                 node-2  command failed lines    96   reported 2026-11-25T07:40:05.000Z
+//
+// A line has the sum of the counts, and the times of the first and the
+// last record. The lines are in the order in which a node and a kind of
+// line first come in the list.
+func kernelDropped(records []timeline.KernelDropped) string {
+	if len(records) == 0 {
+		return ""
+	}
+
+	type total struct {
+		node, lines string
+		count       int
+		first, last time.Time
+	}
+	var totals []*total
+	byNodeAndName := map[[2]string]*total{}
+	for _, r := range records {
+		key := [2]string{r.Node, r.Name}
+		sum := byNodeAndName[key]
+		if sum == nil {
+			sum = &total{node: r.Node, lines: r.Lines, first: r.Time, last: r.Time}
+			byNodeAndName[key] = sum
+			totals = append(totals, sum)
+		}
+		sum.count += r.Count
+		if r.Time.Before(sum.first) {
+			sum.first = r.Time
+		}
+		if r.Time.After(sum.last) {
+			sum.last = r.Time
+		}
+	}
+
+	var text strings.Builder
+	table := tabwriter.NewWriter(&text, 0, 0, 2, ' ', 0)
+	for i, sum := range totals {
+		label := "Kernel dropped:"
+		if i > 0 {
+			label = ""
+		}
+		reported := sum.first.UTC().Format(timeFormat)
+		if !sum.last.Equal(sum.first) {
+			reported += " to " + sum.last.UTC().Format(timeFormat)
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s lines\t%d\treported %s\n", label, sum.node, sum.lines, sum.count, reported)
+	}
+	// A strings.Builder does not return write errors.
+	_ = table.Flush()
+	return "\n" + text.String() + "\n" + kernelDroppedNote
 }
 
 // objectCounts says how many engines, engine frontends, and replicas the
@@ -213,6 +286,9 @@ func quoteIfNeeded(value string) string {
 //	  ],
 //	  "shownSources": ["manager", "kernel"],
 //	  "nodesWithoutKernelLog": [{"node": "node-3", "reason": "no system log"}],
+//	  "kernelDropped": [
+//	    {"time": "2026-11-25T07:40:05Z", "node": "node-2", "name": "blk_print_req_error", "lines": "I/O error", "count": 12, ...}
+//	  ],
 //	  "events": [
 //	    {"time": "2026-11-25T07:25:11.287315024Z", "node": "node-2", ...}
 //	  ]

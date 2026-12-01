@@ -46,6 +46,7 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 		},
 		ShownSources:          []event.Source{event.SourceManager, event.SourceKernel},
 		NodesWithoutKernelLog: []timeline.NodeWithoutLog{},
+		KernelDropped:         []timeline.KernelDropped{},
 		Events:                events,
 	}
 }
@@ -208,6 +209,44 @@ TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
 	}
 }
 
+// The text has one "Kernel dropped" line for each node and each kind of
+// line, with the sum of the counts. The lines come after the nodes without
+// a kernel log, also when the kernel events are hidden.
+func TestTextKernelDropped(t *testing.T) {
+	const want = `
+No kernel log:  node-3 (no system log)
+
+Kernel dropped:  node-1  I/O error lines               252  reported 2026-11-25T07:40:05.000Z to 2026-11-25T07:49:55.500Z
+                 node-1  I/O requeued or failed lines  7    reported 2026-11-25T07:40:05.100Z
+                 node-2  I/O error lines               1    reported 2026-11-25T09:15:00.000Z
+
+                 The kernel writes at most 10 lines of one kind in 5 seconds, and drops
+                 the rest. The number is for all disks of the node: the dropped lines
+                 can be about another volume, or about a disk that Longhorn does not use.
+                 The kernel dropped the lines before the reported time. The real number
+                 can be higher. "I/O requeued or failed" stands for the events
+                 "I/O requeued" and "I/O failed".
+
+TIME  NODE  SOURCE  KIND  OBJECT  CHANGE
+`
+	tl := testTimeline(nil)
+	tl.ShownSources = []event.Source{event.SourceManager}
+	tl.NodesWithoutKernelLog = []timeline.NodeWithoutLog{{Node: "node-3", Reason: "no system log"}}
+	tl.KernelDropped = []timeline.KernelDropped{
+		{Time: at("07:40:05"), Node: "node-1", Name: "blk_print_req_error", Lines: "I/O error", Count: 12},
+		{Time: at("07:40:05.1"), Node: "node-1", Name: "nvme_ns_head_submit_bio", Lines: "I/O requeued or failed", Count: 7},
+		{Time: at("07:49:55.5"), Node: "node-1", Name: "blk_print_req_error", Lines: "I/O error", Count: 240},
+		{Time: at("09:15:00"), Node: "node-2", Name: "blk_print_req_error", Lines: "I/O error", Count: 1},
+	}
+	var out bytes.Buffer
+	if err := Text(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("Text() =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
 func TestTextShowsTimeInUTC(t *testing.T) {
 	e := testEvents()[0]
 	e.Time = e.Time.In(time.FixedZone("UTC+8", 8*60*60))
@@ -304,6 +343,7 @@ func TestJSON(t *testing.T) {
     "kernel"
   ],
   "nodesWithoutKernelLog": [],
+  "kernelDropped": [],
   "events": [
     {
       "time": "2026-11-25T07:25:12.5Z",
@@ -362,6 +402,41 @@ func TestJSONWithoutEvents(t *testing.T) {
 	}
 }
 
+// JSON has every record of the lines that the kernel dropped, and not the
+// sums that the text has.
+func TestJSONKernelDropped(t *testing.T) {
+	tl := testTimeline([]event.Event{})
+	tl.KernelDropped = []timeline.KernelDropped{{
+		Time: at("07:40:05"), Node: "node-1", Name: "blk_print_req_error", Lines: "I/O error", Count: 12,
+		File: "nodes/node-1.zip/node-1/logs/messages", Line: 2700,
+		Raw: "2026-11-25T07:40:05+00:00 node-1 kernel: blk_print_req_error: 12 callbacks suppressed",
+	}}
+
+	const want = `  "nodesWithoutKernelLog": [],
+  "kernelDropped": [
+    {
+      "time": "2026-11-25T07:40:05Z",
+      "node": "node-1",
+      "name": "blk_print_req_error",
+      "lines": "I/O error",
+      "count": 12,
+      "file": "nodes/node-1.zip/node-1/logs/messages",
+      "line": 2700,
+      "raw": "2026-11-25T07:40:05+00:00 node-1 kernel: blk_print_req_error: 12 callbacks suppressed"
+    }
+  ],
+  "events": []
+}
+`
+	var out bytes.Buffer
+	if err := JSON(&out, tl); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Errorf("JSON() =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
 // The counts of lines that the tool cannot read are rare. JSON has them
 // only when they are not zero. A node without a kernel log has its reason.
 func TestJSONRareCountsAndNodes(t *testing.T) {
@@ -388,6 +463,7 @@ func TestJSONRareCountsAndNodes(t *testing.T) {
       "reason": "no system log"
     }
   ],
+  "kernelDropped": [],
   "events": []
 }
 `
