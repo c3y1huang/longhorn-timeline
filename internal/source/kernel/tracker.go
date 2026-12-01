@@ -317,7 +317,7 @@ func (t *Tracker) subsystemOf(device, nqn string) string {
 //
 // targetFields returns false if the target does not belong to the volume.
 func (t *Tracker) targetFields(nqn string) (fields map[string]string, names []string, ok bool) {
-	target, snapshot, ok := findTarget(nqn, t.volume)
+	target, snapshot, ok := t.volume.FindNQN(nqn)
 	if !ok {
 		return nil, nil, false
 	}

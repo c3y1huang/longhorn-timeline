@@ -26,6 +26,9 @@ type step struct {
 	inferred []string          // InferredFields of the event
 }
 
+// longhornNQN is how the NQN of a Longhorn target starts.
+const longhornNQN = resolve.LonghornNQN
+
 func connected(device, name string) string {
 	return "nvme " + device + `: new ctrl: NQN "` + longhornNQN + name + `", addr 10.42.1.21:20013`
 }

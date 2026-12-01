@@ -1,11 +1,6 @@
 package kernel
 
-import (
-	"regexp"
-	"strings"
-
-	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
-)
+import "regexp"
 
 // The event field "to" has one of these values when a device was connected
 // or removed.
@@ -50,63 +45,4 @@ func parseDeviceChange(message string) (deviceChange, bool) {
 		return deviceChange{device: m[1], to: deviceRemoved, nqn: m[2]}, true
 	}
 	return deviceChange{}, false
-}
-
-const (
-	// longhornNQN is how the NQN of a Longhorn target starts. A name
-	// follows it. See findTarget for the forms of the name.
-	longhornNQN = "nqn.2023-01.io.longhorn.spdk:"
-
-	// volumeTarget is in front of the volume name when the target is the
-	// volume itself.
-	volumeTarget = "volume-"
-)
-
-// replicaSnapshot matches the name of a target that is a snapshot of a
-// replica:
-//
-//	vol-1-r-501dc78a-snap-snap-0f1e2d3c
-//
-// The pattern has two groups:
-//  1. The replica name, which ends in -r- and eight hex digits.
-//  2. The snapshot name. It often starts with "snap-", and then the
-//     target name has "-snap-snap-" in it.
-var replicaSnapshot = regexp.MustCompile(`^(.+?-r-[0-9a-f]{8})-snap-(.+)$`)
-
-// findTarget returns the Longhorn object that an NQN names. It returns
-// false if the object does not belong to the volume.
-//
-// The NQN is longhornNQN followed by a name in one of these forms:
-//
-//	volume-vol-1                          the volume vol-1
-//	vol-1-e-0                             an engine
-//	vol-1-r-501dc78a                      a replica
-//	vol-1-r-501dc78a-snap-snap-0f1e2d3c   a snapshot of a replica
-//
-// For a snapshot of a replica, findTarget returns the replica and the
-// snapshot name.
-//
-// findTarget compares whole names. It does not look for the volume name
-// inside a longer name: a bundle can have the volumes vol-1 and res-vol-1,
-// and a device of res-vol-1 does not belong to vol-1.
-//
-// findTarget also returns false for an NQN that is not from Longhorn, such
-// as the discovery NQN nqn.2014-08.org.nvmexpress.discovery.
-func findTarget(nqn string, v *resolve.Volume) (target resolve.Object, snapshot string, ok bool) {
-	name, ok := strings.CutPrefix(nqn, longhornNQN)
-	if !ok {
-		return resolve.Object{}, "", false
-	}
-
-	if name == volumeTarget+v.Name {
-		name = v.Name
-	} else if m := replicaSnapshot.FindStringSubmatch(name); m != nil {
-		name, snapshot = m[1], m[2]
-	}
-
-	target, ok = v.Find(name)
-	if !ok {
-		return resolve.Object{}, "", false
-	}
-	return target, snapshot, true
 }
