@@ -26,16 +26,19 @@ const crDir = "yamls/namespaced/longhorn-system/longhorn.io/v1beta2/"
 //	vol-1-ef-0         engine frontend of vol-1
 //	vol-1-r-501dc78a   replica of vol-1
 //
-// Each row gives the YAML file, and the part of the name that comes right
-// after the volume name.
+// Each row gives the YAML file, the part of the name that comes right
+// after the volume name, and what the rest of the name looks like: a
+// number or a short ID for an engine and an engine frontend, and an ID of
+// eight hex digits for a replica.
 var linkedKinds = []struct {
 	kind            event.Kind
 	yamlFile        string
 	afterVolumeName string
+	restOfName      *regexp.Regexp
 }{
-	{kind: event.KindEngine, yamlFile: "engines.yaml", afterVolumeName: "-e-"},
-	{kind: event.KindEngineFrontend, yamlFile: "enginefrontends.yaml", afterVolumeName: "-ef-"},
-	{kind: event.KindReplica, yamlFile: "replicas.yaml", afterVolumeName: "-r-"},
+	{kind: event.KindEngine, yamlFile: "engines.yaml", afterVolumeName: "-e-", restOfName: regexp.MustCompile(`^[0-9a-f]+$`)},
+	{kind: event.KindEngineFrontend, yamlFile: "enginefrontends.yaml", afterVolumeName: "-ef-", restOfName: regexp.MustCompile(`^[0-9a-f]+$`)},
+	{kind: event.KindReplica, yamlFile: "replicas.yaml", afterVolumeName: "-r-", restOfName: regexp.MustCompile(`^[0-9a-f]{8}$`)},
 }
 
 // Object is a volume, or an engine, engine frontend, or replica that is linked to it.
@@ -103,10 +106,15 @@ func Resolve(b *bundle.Bundle, volumeName string) (*Volume, error) {
 //
 // An object belongs to the volume in one of two cases:
 //   - It is in the bundle's YAML. Find returns it as Resolve recorded it.
-//   - It is not in the YAML, but its name starts with the volume name
-//     followed by -e-, -ef-, or -r-. This is an object that was deleted
-//     before the bundle was collected, such as an old replica. Find returns
-//     it with NameOnly set.
+//   - It is not in the YAML, but it has the name of an object of the
+//     volume: the volume name, then -e-, -ef-, or -r-, then a number or an
+//     ID. See linkedKinds. This is an object that was deleted before the
+//     bundle was collected, such as an old replica. Find returns it with
+//     NameOnly set.
+//
+// Find compares whole names. A name with more text after it, such as
+// vol-1-r-501dc78a-rebuilding or vol-1-e-0n1, is not the name of an
+// object. Use ObjectInName to take such a name apart first.
 func (v *Volume) Find(name string) (Object, bool) {
 	for _, o := range v.Objects {
 		if o.Name == name {
@@ -114,11 +122,40 @@ func (v *Volume) Find(name string) (Object, bool) {
 		}
 	}
 	for _, linked := range linkedKinds {
-		if strings.HasPrefix(name, v.Name+linked.afterVolumeName) {
+		rest, ok := strings.CutPrefix(name, v.Name+linked.afterVolumeName)
+		if ok && linked.restOfName.MatchString(rest) {
 			return Object{Kind: linked.kind, Name: name, NameOnly: true}, true
 		}
 	}
 	return Object{}, false
+}
+
+// nameOnReplica matches a name that is built on the name of a replica. It
+// has two groups: the replica name, and the snapshot name if there is one.
+var nameOnReplica = regexp.MustCompile(`^(.+?-r-[0-9a-f]{8})(?:-snap-(.+)|-rebuilding|-cloning)$`)
+
+// ObjectInName returns the name of the Longhorn object that a longer name
+// is built on. Longhorn gives such names to the things that belong to an
+// object, for example to the NVMe target of a snapshot.
+//
+// It knows these forms:
+//
+//	vol-1-r-501dc78a-snap-snap-0f1e2d3c   a snapshot of a replica
+//	vol-1-r-501dc78a-rebuilding           a replica while it is rebuilt
+//	vol-1-r-501dc78a-cloning              a replica while it is cloned
+//
+// For a snapshot of a replica, it also returns the snapshot name. The
+// snapshot name often starts with "snap-", and then the longer name has
+// "-snap-snap-" in it.
+//
+// ObjectInName returns any other name as it is. That includes the names of
+// the parts of a volume with erasure coding, such as shard-vol-1-0: the
+// tool does not know these objects yet. A new form belongs here.
+func ObjectInName(name string) (object, snapshot string) {
+	if m := nameOnReplica.FindStringSubmatch(name); m != nil {
+		return m[1], m[2]
+	}
+	return name, ""
 }
 
 // objectName matches a word that can be an object name, such as vol-1-r-aaa.
@@ -141,7 +178,8 @@ func (v *Volume) MentionedIn(text string) bool {
 		return false
 	}
 	for _, word := range objectName.FindAllString(text, -1) {
-		if _, ok := v.Find(word); ok {
+		name, _ := ObjectInName(word)
+		if _, ok := v.Find(name); ok {
 			return true
 		}
 	}

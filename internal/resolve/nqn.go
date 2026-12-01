@@ -1,9 +1,6 @@
 package resolve
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
 const (
 	// LonghornNQN is how the NQN of a Longhorn target starts. An NQN is
@@ -16,17 +13,6 @@ const (
 	volumeTarget = "volume-"
 )
 
-// replicaSnapshot matches the name of a target that is a snapshot of a
-// replica:
-//
-//	vol-1-r-501dc78a-snap-snap-0f1e2d3c
-//
-// The pattern has two groups:
-//  1. The replica name, which ends in -r- and eight hex digits.
-//  2. The snapshot name. It often starts with "snap-", and then the
-//     target name has "-snap-snap-" in it.
-var replicaSnapshot = regexp.MustCompile(`^(.+?-r-[0-9a-f]{8})-snap-(.+)$`)
-
 // FindNQN returns the Longhorn object that an NQN names. It returns false
 // if the object does not belong to the volume.
 //
@@ -36,9 +22,10 @@ var replicaSnapshot = regexp.MustCompile(`^(.+?-r-[0-9a-f]{8})-snap-(.+)$`)
 //	vol-1-e-0                             an engine
 //	vol-1-r-501dc78a                      a replica
 //	vol-1-r-501dc78a-snap-snap-0f1e2d3c   a snapshot of a replica
+//	vol-1-r-501dc78a-rebuilding           a replica while it is rebuilt
 //
-// For a snapshot of a replica, FindNQN returns the replica and the
-// snapshot name.
+// For a name that is built on the name of a replica, FindNQN returns the
+// replica, and the snapshot name if there is one. See ObjectInName.
 //
 // FindNQN compares whole names. It does not look for the volume name
 // inside a longer name: a bundle can have the volumes vol-1 and res-vol-1,
@@ -54,8 +41,8 @@ func (v *Volume) FindNQN(nqn string) (target Object, snapshot string, ok bool) {
 
 	if name == volumeTarget+v.Name {
 		name = v.Name
-	} else if m := replicaSnapshot.FindStringSubmatch(name); m != nil {
-		name, snapshot = m[1], m[2]
+	} else {
+		name, snapshot = ObjectInName(name)
 	}
 
 	target, ok = v.Find(name)

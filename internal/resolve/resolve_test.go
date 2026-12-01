@@ -80,12 +80,25 @@ func TestFind(t *testing.T) {
 	}{
 		{"vol-1", Object{Kind: event.KindVolume, Name: "vol-1", Node: "node-1"}, true},
 		{"vol-1-r-aaa", Object{Kind: event.KindReplica, Name: "vol-1-r-aaa", Node: "node-1"}, true},
-		{"vol-1-r-deleted", Object{Kind: event.KindReplica, Name: "vol-1-r-deleted", NameOnly: true}, true},
+
+		// Objects that are not in the YAML.
+		{"vol-1-r-501dc78a", Object{Kind: event.KindReplica, Name: "vol-1-r-501dc78a", NameOnly: true}, true},
 		{"vol-1-e-9", Object{Kind: event.KindEngine, Name: "vol-1-e-9", NameOnly: true}, true},
+		{"vol-1-e-1a2b3c4d", Object{Kind: event.KindEngine, Name: "vol-1-e-1a2b3c4d", NameOnly: true}, true},
 		{"vol-1-ef-9", Object{Kind: event.KindEngineFrontend, Name: "vol-1-ef-9", NameOnly: true}, true},
+
+		// The name of the volume is part of another name.
 		{"res-vol-1", Object{}, false},
 		{"res-vol-1-r-ccc", Object{}, false},
 		{"vol-10-r-aaa", Object{}, false},
+
+		// The name starts like the name of an object, and has more text.
+		{"vol-1-r-501dc78a-rebuilding", Object{}, false},
+		{"vol-1-r-501dc78an1", Object{}, false},
+		{"vol-1-r-deleted", Object{}, false},
+		{"vol-1-e-0-restore", Object{}, false},
+		{"vol-1-e-0n1", Object{}, false},
+		{"vol-1-e-", Object{}, false},
 	}
 	for _, tt := range tests {
 		got, ok := v.Find(tt.name)
@@ -107,16 +120,24 @@ func TestMentionedIn(t *testing.T) {
 	}{
 		{`MountVolume.WaitForAttach succeeded for volume "vol-1"`, true},
 		{"Creating new Replica vol-1-r-aaa", true},
-		{"Deleted replica vol-1-r-deleted.", true},
+		{"Deleted replica vol-1-r-501dc78a.", true},
 		{"GET /v1/volumes/vol-1 HTTP/1.1", true},
 		{"/dev/mapper/vol-1: File exists", true},
 		{"volumeName:kubernetes.io/csi/driver.longhorn.io^vol-1 podName:", true},
+
+		// A name that is built on the name of a replica.
+		{"Stopping exposing bdev with nqn nqn.2023-01.io.longhorn.spdk:vol-1-r-501dc78a-rebuilding", true},
+		{"Cleaning up cloning lvol vol-1-r-501dc78a-cloning", true},
+		{"Deleting snapshot lvol vol-1-r-501dc78a-snap-snap-0f1e2d3c", true},
 
 		// The name of the volume is part of another name.
 		{"Volume got new owner for res-vol-1", false},
 		{"Creating new Replica res-vol-1-r-ccc", false},
 		{"Instance vol-10-e-0 is running", false},
 		{"Started share-manager-vol-1", false},
+
+		// The name starts like the name of an object, and has more text.
+		{"Created the restore frontend vol-1-e-0-restore", false},
 
 		{"Webhook leader elected: node-2", false},
 		{"", false},

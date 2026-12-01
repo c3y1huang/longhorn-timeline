@@ -44,6 +44,16 @@ func TestFindNQN(t *testing.T) {
 			wantSnapshot: "snap-0f1e2d3c",
 			wantOK:       true,
 		},
+		{
+			name:   "replica while it is rebuilt",
+			nqn:    LonghornNQN + "vol-1-r-501dc78a-rebuilding",
+			want:   Object{Kind: event.KindReplica, Name: "vol-1-r-501dc78a", NameOnly: true},
+			wantOK: true,
+		},
+
+		// The name has more text than the name of an object.
+		{name: "restore frontend of an engine", nqn: LonghornNQN + "vol-1-e-0-restore"},
+		{name: "part of a volume with erasure coding", nqn: LonghornNQN + "shard-vol-1-0"},
 
 		// The name of the volume is part of another name.
 		{name: "another volume", nqn: LonghornNQN + "volume-res-vol-1"},

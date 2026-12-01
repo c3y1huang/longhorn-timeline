@@ -151,7 +151,7 @@ func TestMentions(t *testing.T) {
 		{"object in a field", `level=info msg="Creating new Replica" replica=vol-1-r-aaa volume=vol-1`, true},
 		{"object in the message", `level=info msg="Creating instance vol-1-e-0"`, true},
 		{"object in the message, before a colon", `level=info msg="Updating engine current replica address map to map[vol-1-r-aaa:10.0.0.1:20006]" engine=other-e-0`, true},
-		{"deleted replica of the volume", `level=info msg="Cleaning up replica" replica=vol-1-r-gone`, true},
+		{"deleted replica of the volume", `level=info msg="Cleaning up replica" replica=vol-1-r-501dc78a`, true},
 		{"volume at the end of a sentence", `level=info msg="Cannot find a reusable failed replica for volume vol-1."`, true},
 		{"another volume", `level=info msg="Creating instance res-vol-1-e-0" volume=res-vol-1`, false},
 		{"name that only starts like the volume", `level=info msg="Failed to find the StorageClassName from the pvc vol-1-pvc"`, false},
