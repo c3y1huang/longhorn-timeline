@@ -60,7 +60,7 @@ LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS
 manager     2      0        3       7         -           -
 kernel      2      1        0       2         5           6
 
-LEFT OUT        manager, im: log lines that mention the volume but are not events
+LEFT OUT        manager, im, spdk: log lines that mention the volume but are not events
                 kernel: lines about a device of the volume that are not events
 NOT LINKED      kernel lines about a device problem or a filesystem; the tool does not
                 know the volume

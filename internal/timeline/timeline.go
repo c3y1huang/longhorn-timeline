@@ -16,6 +16,7 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/source/kernel"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/logline"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/manager"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/spdk"
 )
 
 // Timeline is the events of one volume in order, together with what they
@@ -38,8 +39,8 @@ type Timeline struct {
 	DeviceMapperDevices []DeviceMapperDevice `json:"deviceMapperDevices"`
 
 	// LogSources has one entry for each kind of log, in the order of
-	// Sources: the longhorn-manager logs, the kernel logs, and the
-	// instance-manager logs. An entry says which
+	// Sources: the longhorn-manager logs, the kernel logs, the
+	// instance-manager logs, and the spdk_tgt logs. An entry says which
 	// files the bundle has and what the tool found in them.
 	LogSources []LogSource `json:"logSources"`
 
@@ -233,6 +234,9 @@ type LogSource struct {
 	//     objects.
 	//   - im: the same as for manager. Only a few kinds of lines are
 	//     events so far, so this number is high.
+	//   - spdk: the line has the NQN of a target of the volume, or the
+	//     name of a bdev of the volume. See spdk.Mentions. No line is an
+	//     event so far.
 	//   - kernel: the line is about an NVMe device of the volume. The
 	//     lines of other programs in the system log are not part of this
 	//     number. See LinesFromOtherPrograms.
@@ -292,7 +296,7 @@ const (
 //
 // Build also reads the instance-manager logs to find out which volume a
 // device-mapper device in the kernel log belongs to.
-var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.SourceIM}
+var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.SourceIM, event.SourceSPDK}
 
 // Build reads the bundle and returns the timeline of one volume.
 //
@@ -302,11 +306,12 @@ var Sources = []event.Source{event.SourceManager, event.SourceKernel, event.Sour
 //  3. Read every line of every instance-manager log, to find the
 //     device-mapper devices of each node.
 //  4. Read every line of the system log of every node.
-//  5. Turn each line that reports a change to the volume into an event.
-//  6. Check the device-mapper devices of the volume against the kernel
+//  5. Read every line of every spdk_tgt log.
+//  6. Turn each line that reports a change to the volume into an event.
+//  7. Check the device-mapper devices of the volume against the kernel
 //     events. See SubsystemCheck.
-//  7. Put the events in order.
-//  8. Make one event of each run of equal events. See event.Collapse.
+//  8. Put the events in order.
+//  9. Make one event of each run of equal events. See event.Collapse.
 //
 // Build returns an error if the volume is not in the bundle.
 //
@@ -326,6 +331,10 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		return nil, err
 	}
 	kernelLogs, kernelEvents, kernelDropped, boots, err := readKernelLogs(b, v, instanceManager.devicesByNode)
+	if err != nil {
+		return nil, err
+	}
+	spdkLogs, err := readSPDKLogs(b, v)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +368,7 @@ func Build(b *bundle.Bundle, volumeName string) (*Timeline, error) {
 		DataEngine:            v.DataEngine,
 		Objects:               v.Objects,
 		DeviceMapperDevices:   devices,
-		LogSources:            []LogSource{managerLogs, kernelLogs, instanceManager.logs},
+		LogSources:            []LogSource{managerLogs, kernelLogs, instanceManager.logs, spdkLogs},
 		ShownSources:          slices.Clone(Sources),
 		NodesWithoutKernelLog: withoutKernelLog,
 		KernelDropped:         kernelDropped,
@@ -683,6 +692,33 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 	}
 	logs.Events = len(events)
 	return logs, events, dropped, boots, nil
+}
+
+// readSPDKLogs reads the spdk_tgt log of each node. It counts the lines
+// that mention the volume. No line is an event so far.
+func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, error) {
+	logs := LogSource{Logs: source.Logs{Source: event.SourceSPDK, Files: []source.LogFile{}}}
+	files, err := spdk.LogFiles(b)
+	if err != nil {
+		return logs, err
+	}
+
+	for _, file := range files {
+		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
+
+		err := b.ReadLines(file.Path, func(line bundle.Line) error {
+			// A line without a time is an empty line or the JSON text
+			// of an answer. See spdk.ParseLine.
+			if spdkLine, parsed := spdk.ParseLine(line.Text); parsed && spdk.Mentions(spdkLine.Message, v) {
+				logs.LinesLeftOut++
+			}
+			return nil
+		})
+		if err != nil {
+			return logs, err
+		}
+	}
+	return logs, nil
 }
 
 // hasKernelLog reports whether the tool read a system log file of the

@@ -35,8 +35,6 @@ type Contents struct {
 	// logs, the kernel logs, the instance-manager logs, and the spdk_tgt
 	// logs. An entry lists the files in the bundle, also the ones that the
 	// tool does not read.
-	//
-	// The show command does not read the spdk_tgt logs yet.
 	LogSources []source.Logs `json:"logSources"`
 }
 

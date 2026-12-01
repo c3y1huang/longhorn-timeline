@@ -133,8 +133,8 @@ func TestBuild(t *testing.T) {
 		t.Errorf("Objects =\n%+v\nwant\n%+v", got.Objects, wantObjects)
 	}
 
-	if len(got.LogSources) != 3 {
-		t.Fatalf("LogSources has %d entries, want 3", len(got.LogSources))
+	if len(got.LogSources) != 4 {
+		t.Fatalf("LogSources has %d entries, want 4", len(got.LogSources))
 	}
 	managerLogs := got.LogSources[0]
 	wantFiles := []source.LogFile{{Path: logA, Node: "node-1"}, {Path: logB, Node: "node-2"}}
@@ -174,7 +174,7 @@ func TestShowOnly(t *testing.T) {
 		{"one source", []event.Source{event.SourceManager}, []event.Source{event.SourceManager}, []string{"vol-1", "vol-1"}},
 		{"a source given twice", []event.Source{event.SourceKernel, event.SourceKernel}, []event.Source{event.SourceKernel}, []string{"nvme1"}},
 		{"two sources in another order", []event.Source{event.SourceKernel, event.SourceManager}, []event.Source{event.SourceManager, event.SourceKernel}, []string{"vol-1", "nvme1", "vol-1"}},
-		{"all sources", []event.Source{event.SourceIM, event.SourceKernel, event.SourceManager}, Sources, []string{"vol-1", "nvme1", "vol-1"}},
+		{"all sources", []event.Source{event.SourceSPDK, event.SourceIM, event.SourceKernel, event.SourceManager}, Sources, []string{"vol-1", "nvme1", "vol-1"}},
 		{"a source without events", []event.Source{event.SourceIM}, []event.Source{event.SourceIM}, nil},
 	}
 	for _, tt := range tests {
@@ -782,6 +782,48 @@ func TestBuildCollapsesEqualEvents(t *testing.T) {
 	}
 }
 
+// The spdk_tgt log of node-1 has lines about vol-1 and about res-vol-1.
+// No line is an event. The lines that name vol-1 are lines left out.
+func TestBuildSPDKLines(t *testing.T) {
+	const spdkLog = "nodes/node-1.zip/node-1/logs/spdk_tgt.log"
+
+	files := testFiles()
+	files["nodes/node-1.zip"] = nodeZip("node-1", map[string]string{
+		"logs/spdk_tgt.log": lines(
+			"[2026-11-25 07:20:00.000000] Starting SPDK v26.05 git sha1 f2ef3804e / DPDK 26.03.0 initialization...",
+			"[2026-11-25 07:24:30.000000] bdev.c:9024:bdev_open_ext: *NOTICE*: Currently unable to find bdev with name: vol-1-e-0",
+			"[2026-11-25 07:24:31.000000] bdev.c:9024:bdev_open_ext: *NOTICE*: Currently unable to find bdev with name: res-vol-1-e-0",
+			"[2026-11-25 07:30:00.000000] nvme_ctrlr.c:1134:nvme_ctrlr_fail: *ERROR*: [nqn.2023-01.io.longhorn.spdk:internal-host,nqn.2023-01.io.longhorn.spdk:vol-1-r-aaa,10.42.1.17,cntlid:1] in failed state.",
+			// A line without a time is not read, whatever it names.
+			`{"jsonrpc":"2.0","id":1,"result":"vol-1-e-0"}`,
+		),
+	})
+
+	got, err := Build(openBundle(t, files), "vol-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spdkLogs := got.LogSources[3]
+	wantFiles := []source.LogFile{{Path: spdkLog, Node: "node-1"}}
+	if spdkLogs.Source != event.SourceSPDK || !slices.Equal(spdkLogs.Files, wantFiles) {
+		t.Errorf("spdk logs = %s with files %v, want spdk with %v", spdkLogs.Source, spdkLogs.Files, wantFiles)
+	}
+	if spdkLogs.Events != 0 || spdkLogs.LinesLeftOut != 2 || spdkLogs.LinesNotLinked != nil || spdkLogs.LinesFromOtherPrograms != nil {
+		t.Errorf("spdk logs: %d events, %d lines left out, lines not linked %v, lines from other programs %v; want 0, 2, nil, and nil",
+			spdkLogs.Events, spdkLogs.LinesLeftOut, spdkLogs.LinesNotLinked, spdkLogs.LinesFromOtherPrograms)
+	}
+
+	// The timeline has the events of the longhorn-manager logs only.
+	wantEvents := []row{
+		{"vol-1", "node-1", logA, 1, ownerLine},
+		{"vol-1-r-aaa", "node-2", logB, 1, replicaLine},
+		{"vol-1-e-0", "node-1", logA, 5, engineLine},
+	}
+	if !slices.Equal(rows(got.Events), wantEvents) {
+		t.Errorf("Events =\n%+v\nwant\n%+v", rows(got.Events), wantEvents)
+	}
+}
+
 func TestBuildUnknownVolume(t *testing.T) {
 	_, err := Build(openBundle(t, testFiles()), "vol-2")
 	if err == nil || !strings.Contains(err.Error(), `"vol-2" is not in the bundle`) {
@@ -798,8 +840,8 @@ func TestBuildWithoutLogFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.LogSources) != 3 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutKernelLog == nil {
-		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutKernelLog = %#v; want three log sources and lists that are not nil",
+	if len(got.LogSources) != 4 || got.Events == nil || len(got.Events) != 0 || got.NodesWithoutKernelLog == nil {
+		t.Fatalf("LogSources = %#v, Events = %#v, NodesWithoutKernelLog = %#v; want four log sources and lists that are not nil",
 			got.LogSources, got.Events, got.NodesWithoutKernelLog)
 	}
 	for _, logs := range got.LogSources {
