@@ -22,6 +22,16 @@ type pattern struct {
 	//     backup from it, in the field "backup".
 	message *regexp.Regexp
 
+	// objectField is the log field that has the name of the program
+	// object that wrote the line, such as "engineFrontendName". Set it
+	// when a line has more than one name field, so that the pattern
+	// says which one it means.
+	//
+	// Leave it empty to use objectFields. This is not the same as in
+	// the patterns of longhorn-manager, where an empty objectField
+	// means that the name is in the message.
+	objectField string
+
 	eventType event.Type
 
 	// to is the new value. Leave it empty when a group named "to" has
@@ -42,6 +52,10 @@ type pattern struct {
 // object that wrote the line, in the order to look at them. The engine
 // writes its name in engineName on every line, and the replica writes its
 // name in replicaName.
+//
+// A pattern uses this list when it does not set objectField. The engine
+// and the replica write the same messages about a restore, so the patterns
+// for a restore need both fields.
 //
 // For a pattern without the group "object", this is the object of the
 // event.
@@ -164,6 +178,40 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //     list. No bundle seen so far has it.
 //
 // The three patterns are tested against real logs.
+//
+// # Recovery of an engine frontend
+//
+// When the instance-manager starts, it looks for the engine frontends
+// that it had before, and tries to take over the NVMe device that each of
+// them left on the node. The engine frontend writes one line for the
+// result:
+//
+//	msg="Failed to recover engine frontend vol-1-ef-0 from host" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0 error="NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery: ..."
+//	msg="Successfully recovered engine frontend from host" engineFrontendName=vol-1-ef-0 engineName=vol-1-e-0
+//
+// The event is an event of the engine frontend, with the type "recovery".
+// These lines have the name of the engine too, so the patterns say that
+// the object is in engineFrontendName.
+//
+// Some lines about a recovery are not in the list:
+//   - "Recovered engine frontend ... for volume ... from persisted
+//     record". The instance-manager writes it before the recovery, when
+//     it has read the record of the engine frontend. It is the start of a
+//     recovery, and not the end.
+//   - "Removing engine frontend ... from map: recovery failed", and the
+//     lines like it for a device that was not found, for a recovery that
+//     was cancelled, and for an engine frontend that was replaced during
+//     the recovery. The instance-manager writes them when it drops the
+//     engine frontend.
+//   - The warnings before a recovery fails, such as "NVMe/TCP target ...
+//     is not reachable during recovery of engine frontend ...". The error
+//     of the "failed" line has the same reason.
+//
+// The lines of the first two kinds have no log field with a name.
+//
+// The "failed" pattern is tested against a real log. No bundle seen so
+// far has the "completed" line: it is from the source of
+// longhorn-spdk-engine, v1.14.0-dev.
 var patterns = []pattern{
 	{
 		message:   regexp.MustCompile(`^Starting a new full restore for backup (?P<url>\S+)$`),
@@ -240,6 +288,19 @@ var patterns = []pattern{
 		eventType: event.TypeRebuild,
 		to:        "failed",
 	},
+
+	{
+		message:     regexp.MustCompile(`^Failed to recover engine frontend \S+ from host$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeRecovery,
+		to:          "failed",
+	},
+	{
+		message:     regexp.MustCompile(`^Successfully recovered engine frontend from host$`),
+		objectField: "engineFrontendName",
+		eventType:   event.TypeRecovery,
+		to:          "completed",
+	},
 }
 
 // modePattern returns the pattern for a message that changes the mode of a
@@ -253,10 +314,10 @@ func modePattern(message string) pattern {
 // not in patterns, or when the line is about another volume.
 //
 // The object of the event is one of these:
-//   - The engine or the replica that wrote the line. Match takes its name
-//     from a log field, and not from the message: a line about a restore
-//     also has the name of the volume that the backup was made from, and
-//     the line is not about that volume.
+//   - The engine, the engine frontend, or the replica that wrote the line.
+//     Match takes its name from a log field, and not from the message: a
+//     line about a restore also has the name of the volume that the backup
+//     was made from, and the line is not about that volume.
 //   - The replica that the pattern finds in the message, for a line that an
 //     engine wrote about one of its replicas. The engine and the replica
 //     must both belong to the volume.
@@ -278,10 +339,12 @@ func Match(e logline.Entry, v *resolve.Volume) (event.Event, bool) {
 			continue
 		}
 
-		name := ""
-		for _, field := range objectFields {
-			if name = e.Fields[field]; name != "" {
-				break
+		name := e.Fields[p.objectField]
+		if p.objectField == "" {
+			for _, field := range objectFields {
+				if name = e.Fields[field]; name != "" {
+					break
+				}
 			}
 		}
 		// Skip the line when the object does not belong to this volume.

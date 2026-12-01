@@ -274,13 +274,14 @@ func TestMatchRestoreCycles(t *testing.T) {
 	}
 }
 
-// vol1 is a volume with two replicas.
+// vol1 is a volume with an engine frontend and two replicas.
 func vol1() *resolve.Volume {
 	return &resolve.Volume{
 		Name: "vol-1",
 		Objects: []resolve.Object{
 			{Kind: event.KindVolume, Name: "vol-1"},
 			{Kind: event.KindEngine, Name: "vol-1-e-0"},
+			{Kind: event.KindEngineFrontend, Name: "vol-1-ef-0"},
 			{Kind: event.KindReplica, Name: "vol-1-r-aaa"},
 			{Kind: event.KindReplica, Name: "vol-1-r-bbb"},
 		},
@@ -481,6 +482,99 @@ func TestMatchRebuildNoEvent(t *testing.T) {
 		{"finished with the replica in ERR", modeLine("vol-1-e-0", "warning", "Engine finished rebuilding RPC cleanup for replica vol-1-r-bbb from healthy replica vol-1-r-aaa, but replica mode is ERR due to concurrent downgrade during unlocked phase", "")},
 
 		{"step of a rebuild", modeLine("vol-1-e-0", "info", "Engine shallow copied all snapshots from rebuilding src replica vol-1-r-aaa to rebuilding dst replica vol-1-r-bbb", "")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			if e, ok := Match(entry, vol1()); ok {
+				t.Errorf("Match(%q) = %+v, want no event", tt.line, e)
+			}
+		})
+	}
+}
+
+// frontendLine is a line that the engine frontend with this name wrote. It
+// has the name of the engine of vol-1 too, like the real lines.
+func frontendLine(frontend, level, message, fields string) string {
+	return linePrefix + `time="2026-10-30T02:16:51Z" level=` + level + ` msg="` + message + `"` +
+		` engineFrontendName=` + frontend + ` engineName=vol-1-e-0` + fields + ` frontend=spdk-tcp-blockdev volumeName=vol-1`
+}
+
+// serverLine is a line that the instance-manager wrote, with no name of an
+// object in a log field.
+func serverLine(level, message, fields string) string {
+	return linePrefix + `time="2026-10-30T02:16:51Z" level=` + level + ` msg="` + message + `"` + fields
+}
+
+// The "failed" line is from a support bundle of Longhorn v1.14.0-dev, with
+// shorter names. The "completed" line is from the source of
+// longhorn-spdk-engine.
+//
+// The lines have the name of the engine frontend and the name of the
+// engine. The event is an event of the engine frontend.
+func TestMatchRecovery(t *testing.T) {
+	const unreachable = "NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery: dial tcp 10.42.2.22:20006: connect: no route to host"
+	tests := []struct {
+		name       string
+		line       string
+		wantFields map[string]string
+	}{
+		{
+			name:       "failed",
+			line:       frontendLine("vol-1-ef-0", "error", "Failed to recover engine frontend vol-1-ef-0 from host", ` error="`+unreachable+`"`),
+			wantFields: map[string]string{"to": "failed", "error": unreachable},
+		},
+		{
+			name:       "completed",
+			line:       frontendLine("vol-1-ef-0", "info", "Successfully recovered engine frontend from host", ""),
+			wantFields: map[string]string{"to": "completed"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := Parse(tt.line)
+			if !ok {
+				t.Fatalf("Parse(%q) = false, want true", tt.line)
+			}
+			got, ok := Match(entry, vol1())
+			if !ok {
+				t.Fatalf("Match(%q) = false, want an event", tt.line)
+			}
+			if got.Kind != event.KindEngineFrontend || got.Object != "vol-1-ef-0" || !maps.Equal(got.Fields, tt.wantFields) {
+				t.Errorf("event = %s %s with fields %v, want enginefrontend vol-1-ef-0 with fields %v",
+					got.Kind, got.Object, got.Fields, tt.wantFields)
+			}
+			if !got.Time.Equal(entry.Time) || got.Source != event.SourceIM || got.Type != event.TypeRecovery || got.InferredFields != nil {
+				t.Errorf("event = %+v, want the time of the line, source im, type recovery, and no inferred fields", got)
+			}
+		})
+	}
+}
+
+func TestMatchRecoveryNoEvent(t *testing.T) {
+	const unreachable = ` error="dial tcp 10.42.2.22:20006: connect: no route to host"`
+	tests := []struct {
+		name string
+		line string
+	}{
+		// The engine of the line is the engine of vol-1, but the engine
+		// frontend is not. The pattern looks at the engine frontend only.
+		{"engine frontend of another volume", frontendLine("vol-2-ef-0", "error", "Failed to recover engine frontend vol-2-ef-0 from host", unreachable)},
+		{"line with the name of the engine only", modeLine("vol-1-e-0", "error", "Failed to recover engine frontend vol-1-ef-0 from host", unreachable)},
+
+		// The start of a recovery, and the end of one that failed. The
+		// instance-manager writes them, with no name in a log field.
+		{"record read", serverLine("info", "Recovered engine frontend vol-1-ef-0 for volume vol-1 from persisted record", "")},
+		{"engine frontend dropped", serverLine("warning", "Removing engine frontend vol-1-ef-0 from map: recovery failed", unreachable)},
+		{"device not found", serverLine("warning", "Removing engine frontend vol-1-ef-0 from map: device not found on host", "")},
+		{"recovery cancelled", serverLine("info", "Recovery of engine frontend vol-1-ef-0 cancelled: evicted by concurrent operation", "")},
+
+		// The error of the "failed" line has the same reason.
+		{"target not reachable", frontendLine("vol-1-ef-0", "warning", "NVMe/TCP target 10.42.2.22:20006 is not reachable during recovery of engine frontend vol-1-ef-0, skipping reconnect retries", unreachable)},
+		{"device info not loaded", frontendLine("vol-1-ef-0", "warning", "Failed to load NVMe device info with persisted target 10.42.2.22:20006 for engine frontend vol-1-ef-0, falling back to any available controller", unreachable)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -41,6 +41,7 @@ const (
 	TypeRestore    Type = "restore"
 	TypeMode       Type = "mode" // the mode of a replica in its engine: RW, WO, or ERR
 	TypeRebuild    Type = "rebuild"
+	TypeRecovery   Type = "recovery"
 )
 
 // Event is one state change, together with the log line it came from.
