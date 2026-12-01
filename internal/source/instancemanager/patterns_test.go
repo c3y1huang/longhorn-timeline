@@ -93,6 +93,14 @@ func TestMatch(t *testing.T) {
 			wantFields: map[string]string{"to": "failed", "error": failedError},
 		},
 		{
+			// The line has no error.
+			name:       "restore failed early",
+			line:       engineLine("02:34:15", "info", "Cleaning up temporary NVMe-TCP target nqn.2023-01.io.longhorn.spdk:volume-res-vol-1 after restore flow failure", ""),
+			wantKind:   event.KindEngine,
+			wantObject: "res-vol-1-e-0",
+			wantFields: map[string]string{"to": "failed"},
+		},
+		{
 			// The engine has no line of its own for a cancel.
 			name:       "restore cancelled",
 			line:       engineLine("11:02:24", "warning", "Failed to complete backup restore", ` error="`+cancelError+`"`),
@@ -739,8 +747,9 @@ func TestMatchLifecycleNoEvent(t *testing.T) {
 		{"restore frontend of another volume", frontendLine("vol-2-e-0-restore", "info", "Backup restore complete, tearing down NVMe-TCP frontend", "")},
 		{"new restore frontend of another volume", serverLine("info", "Creating temporary engine frontend for backup restore request", " engine=vol-2-e-0 enginefrontend=vol-2-e-0-restore replicas=3 volume=vol-2")},
 
-		// The engine cleans up after a restore that failed early.
-		{"cleanup by the engine", modeLine("vol-1-e-0", "info", "Cleaning up temporary NVMe-TCP target nqn.2023-01.io.longhorn.spdk:volume-vol-1 after restore flow failure", "")},
+		// The engine cleans up after a restore that failed early. The
+		// line is an event of the restore, on the engine of its volume.
+		{"cleanup by the engine of another volume", modeLine("vol-2-e-0", "info", "Cleaning up temporary NVMe-TCP target nqn.2023-01.io.longhorn.spdk:volume-vol-2 after restore flow failure", "")},
 
 		// Steps of a restore on the restore frontend.
 		{"restore starting", frontendLine("vol-1-e-0-restore", "info", "Starting backup restore for backup nfs://host/store?backup=backup-1&volume=vol-0", "")},

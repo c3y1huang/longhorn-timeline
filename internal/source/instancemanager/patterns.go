@@ -115,6 +115,16 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //     writes the same line as for a failure, with an error that says that
 //     the restore was cancelled.
 //
+// A restore can also fail early, when the engine sets it up or opens the
+// device. The engine then writes another line:
+//
+//	msg="Cleaning up temporary NVMe-TCP target nqn.2023-01.io.longhorn.spdk:volume-res-vol-1 after restore flow failure" engineName=res-vol-1-e-0
+//
+// It is a "failed" event too, with no error: the line does not say what
+// went wrong. The reason is on a line before it that names no object,
+// such as "Failed to restore delta block backup". Such a restore can be
+// "failed" with no "started" from the instance-manager before it.
+//
 // A replica can restore a backup too, and writes the same lines with its
 // own name. It has its own lines for "completed" and "cancelled". It has no
 // line for "failed": on a replica, a restore that fails ends with "error".
@@ -126,7 +136,9 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //
 // The patterns are from the source of longhorn-spdk-engine, v1.14.0-dev.
 // The lines of the engine for "started", "error", "failed", and
-// "cancelled" are tested against real logs. No bundle seen so far has the
+// "cancelled" are tested against real logs. The line of a restore that
+// fails early is from one real log, and not from the source. No bundle
+// seen so far has the
 // other lines: a restore that completed, a restore on a replica, an
 // incremental restore, and an idle restore.
 //
@@ -305,8 +317,9 @@ var backupName = regexp.MustCompile(`[?&]backup=([^&]+)`)
 //     message says. See the part about a restore above.
 //   - A restore that fails early has no "deleting" and no "deleted": the
 //     engine cleans up, and writes "Cleaning up temporary NVMe-TCP target
-//     ... after restore flow failure" with its own name. That line is not
-//     in the list. The next restore starts with "creating" again.
+//     ... after restore flow failure" with its own name. That line is a
+//     "failed" event of the restore, on the engine. The next restore
+//     starts with "creating" again.
 //   - The restore frontend writes "Created engine frontend" one time.
 //
 // The four lines are tested against real logs. The restore frontend may
@@ -397,6 +410,14 @@ var patterns = []pattern{
 		eventType:     event.TypeRestore,
 		to:            "failed",
 		toIfCancelled: "cancelled",
+	},
+	{
+		// The engine writes the line after a restore that failed
+		// early. The line has no reason.
+		message:     regexp.MustCompile(`^Cleaning up temporary NVMe-TCP target \S+ after restore flow failure$`),
+		objectField: "engineName",
+		eventType:   event.TypeRestore,
+		to:          "failed",
 	},
 	{
 		message:   regexp.MustCompile(`^Backup restoration is cancelled$`),
