@@ -28,8 +28,8 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 		LogSources: []timeline.LogSource{
 			{
 				Logs: source.Logs{Source: event.SourceManager, Files: []source.LogFile{
-					{Path: "logs/manager-1.log", Node: "node-1"},
-					{Path: "logs/manager-2.log", Node: "node-2"},
+					{Path: "logs/manager-1.log", Node: "node-1", LastTime: at("07:33:59.737")},
+					{Path: "logs/manager-2.log", Node: "node-2", LastTime: at("07:33:45.765")},
 				}},
 				Events:       3,
 				LinesLeftOut: 7,
@@ -37,7 +37,7 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 			{
 				Logs: source.Logs{Source: event.SourceKernel, Files: []source.LogFile{
 					{Path: "nodes/node-1.zip/node-1/logs/messages-20250608.xz", Node: "node-1", Skip: "compressed"},
-					{Path: "nodes/node-1.zip/node-1/logs/messages", Node: "node-1"},
+					{Path: "nodes/node-1.zip/node-1/logs/messages", Node: "node-1", LastTime: at("07:34:08.549")},
 				}},
 				Events:                 0,
 				LinesLeftOut:           2,
@@ -56,9 +56,9 @@ func testTimeline(events []event.Event) *timeline.Timeline {
 // summary is the part of the text between the first lines and the events,
 // for the timeline that testTimeline returns.
 const summary = `
-LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS
-manager     2      0        3       7         -           -
-kernel      2      1        0       2         5           6
+LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS  LOGS END
+manager     2      0        3       7         -           -               2026-11-25T07:33:45.765Z to 2026-11-25T07:33:59.737Z
+kernel      2      1        0       2         5           6               2026-11-25T07:34:08.549Z
 
 LEFT OUT        manager, im, spdk: log lines that mention the volume but are not events
                 kernel: lines about a device of the volume that are not events
@@ -66,7 +66,56 @@ NOT LINKED      kernel lines about a device problem or a filesystem; the tool do
                 know the volume
 OTHER PROGRAMS  system log lines from other programs that mention the volume; the
                 tool reads only kernel lines. Often etcd and kubelet messages.
+LOGS END        time of the last line that the tool read, from the node whose log
+                ends first to the node whose log ends last. After that time a log
+                says nothing: the program wrote no line, or the log was cut off.
 `
+
+// The log of a node ends with its newest file: an old file of the same
+// node ends earlier, and does not count. A file with no known node counts
+// as a node of its own. A file that was not read has no time.
+func TestLogsEnd(t *testing.T) {
+	tests := []struct {
+		name  string
+		files []source.LogFile
+		want  string
+	}{
+		{"no files", nil, "-"},
+		{"no file was read", []source.LogFile{{Path: "a.xz", Node: "node-1", Skip: "compressed"}}, "-"},
+		{"one node", []source.LogFile{{Path: "a", Node: "node-1", LastTime: at("07:34:08.549")}}, "2026-11-25T07:34:08.549Z"},
+		{
+			"old file of the same node",
+			[]source.LogFile{
+				{Path: "a.1", Node: "node-1", LastTime: at("03:00:00")},
+				{Path: "a", Node: "node-1", LastTime: at("07:34:08.549")},
+			},
+			"2026-11-25T07:34:08.549Z",
+		},
+		{
+			"two nodes",
+			[]source.LogFile{
+				{Path: "a", Node: "node-1", LastTime: at("07:34:08.549")},
+				{Path: "b", Node: "node-2", LastTime: at("07:33:45.765")},
+			},
+			"2026-11-25T07:33:45.765Z to 2026-11-25T07:34:08.549Z",
+		},
+		{
+			"two files with no known node",
+			[]source.LogFile{
+				{Path: "pod-1.log", LastTime: at("07:30:00")},
+				{Path: "pod-2.log", LastTime: at("07:31:00")},
+			},
+			"2026-11-25T07:30:00.000Z to 2026-11-25T07:31:00.000Z",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := logsEnd(tt.files); got != tt.want {
+				t.Errorf("logsEnd() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func at(clock string) time.Time {
 	t, err := time.Parse(time.RFC3339Nano, "2026-11-25T"+clock+"Z")
@@ -301,7 +350,7 @@ Events:   0
 // The nodes whose kernel log the tool did not read are named between the
 // notes and the events.
 func TestTextNodesWithoutKernelLog(t *testing.T) {
-	const want = `                tool reads only kernel lines. Often etcd and kubelet messages.
+	const want = `                says nothing: the program wrote no line, or the log was cut off.
 
 No kernel log:  node-2 (system log not read: compressed, time format not supported)
                 node-3 (no system log)
@@ -465,7 +514,8 @@ func TestTextCollapsedEvent(t *testing.T) {
 		}
 	}
 
-	// JSON has the count and the last time of that event only.
+	// JSON has the count and the last time of that event only. The log
+	// files have a last time of their own.
 	out.Reset()
 	if err := JSON(&out, testTimeline(events)); err != nil {
 		t.Fatal(err)
@@ -474,7 +524,8 @@ func TestTextCollapsedEvent(t *testing.T) {
 	if want := "\"count\": 7,\n      \"lastTime\": \"2026-11-25T07:35:05.555Z\"\n"; !strings.Contains(got, want) {
 		t.Errorf("JSON() =\n%s\nwant it to have\n%s", got, want)
 	}
-	if n := strings.Count(got, `"lastTime"`) + strings.Count(got, `"count"`); n != 2 {
+	_, eventsJSON, _ := strings.Cut(got, `"events": [`)
+	if n := strings.Count(eventsJSON, `"lastTime"`) + strings.Count(eventsJSON, `"count"`); n != 2 {
 		t.Errorf("JSON() =\n%s\nwant \"count\" and \"lastTime\" for one event only", got)
 	}
 }
@@ -542,11 +593,13 @@ func TestJSON(t *testing.T) {
       "files": [
         {
           "path": "logs/manager-1.log",
-          "node": "node-1"
+          "node": "node-1",
+          "lastTime": "2026-11-25T07:33:59.737Z"
         },
         {
           "path": "logs/manager-2.log",
-          "node": "node-2"
+          "node": "node-2",
+          "lastTime": "2026-11-25T07:33:45.765Z"
         }
       ],
       "events": 3,
@@ -562,7 +615,8 @@ func TestJSON(t *testing.T) {
         },
         {
           "path": "nodes/node-1.zip/node-1/logs/messages",
-          "node": "node-1"
+          "node": "node-1",
+          "lastTime": "2026-11-25T07:34:08.549Z"
         }
       ],
       "events": 0,

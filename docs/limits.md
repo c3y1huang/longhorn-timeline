@@ -29,6 +29,7 @@ limit.
 
 | Limit | Effect on the timeline | What would lift it |
 |---|---|---|
+| The logs of a node end at different times. The pod logs end when the bundle is collected, and the files on a node end a little later. | After the log of a source ends on a node, the timeline has no rows from it, whatever happened. The LOGS END column has the time of the last line. It does not say why the log ends there: a program that wrote nothing also has an early last line. | Nothing in the tool: the bundle does not have the lines. |
 | Volumes with erasure coding. The spdk_tgt lines name parts such as `shard-vol-1-0` and `vol-1-ec`. | These lines are not linked to the volume. In one bundle that is about 1300 lines of one volume. | A rule for these names in `resolve.ObjectInName`. |
 | spdk_tgt lines in a pod log. The tool reads only `spdk_tgt.log` of each node. | A node without that file has no spdk events. | Read the pod log of the instance-manager, and cut off the time that the container runtime writes in front of each line. |
 | Old spdk_tgt files, `spdk_tgt.log.1` and `.2`. | The tool reads them, but no bundle has one, so this was never run on real data. | A bundle that has one. |

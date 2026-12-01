@@ -75,16 +75,19 @@ func TestParseLine(t *testing.T) {
 			name:     "other program",
 			text:     "2026-11-25T07:25:17.548123+00:00 node-1 systemd[1]: Started Session 12 of User root.",
 			wantKind: LineOtherProgram,
+			wantTime: at,
 		},
 		{
 			name:     "other program without a plain name",
 			text:     "2026-11-25T07:25:17.548123+00:00 node-1 [RPM][4321]: install libnvme1",
 			wantKind: LineOtherProgram,
+			wantTime: at,
 		},
 		{
 			name:     "other program that mentions the kernel",
 			text:     "2026-11-25T07:25:17.548123+00:00 node-1 dracut[77]: kernel: nvme nvme1: creating 2 I/O queues.",
 			wantKind: LineOtherProgram,
+			wantTime: at,
 		},
 		{
 			name:     "time without the year",

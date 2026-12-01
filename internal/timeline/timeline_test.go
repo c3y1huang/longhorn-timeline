@@ -80,6 +80,16 @@ func lines(all ...string) string {
 	return strings.Join(all, "\n") + "\n"
 }
 
+// lastLine is the time of the last line of a log file, as the time of day
+// on the day of the test lines.
+func lastLine(clock string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, "2026-11-25T"+clock+"Z")
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
 // nodeZip returns the content of the zip of a node. files maps a path
 // inside the node's directory to the text of the file.
 func nodeZip(node string, files map[string]string) string {
@@ -137,7 +147,12 @@ func TestBuild(t *testing.T) {
 		t.Fatalf("LogSources has %d entries, want 4", len(got.LogSources))
 	}
 	managerLogs := got.LogSources[0]
-	wantFiles := []source.LogFile{{Path: logA, Node: "node-1"}, {Path: logB, Node: "node-2"}}
+	// Each file has the latest time on one of its lines. In the second
+	// file, that is not the last line.
+	wantFiles := []source.LogFile{
+		{Path: logA, Node: "node-1", LastTime: lastLine("07:24:39")},
+		{Path: logB, Node: "node-2", LastTime: lastLine("07:24:38")},
+	}
 	if managerLogs.Source != event.SourceManager || !slices.Equal(managerLogs.Files, wantFiles) {
 		t.Errorf("manager logs = %s with files %v, want manager with %v", managerLogs.Source, managerLogs.Files, wantFiles)
 	}
@@ -266,9 +281,11 @@ func TestBuildKernelLogs(t *testing.T) {
 	}
 
 	kernelLogs := got.LogSources[1]
+	// The newer file ends with a line of another program. A file that
+	// the tool does not read has no time.
 	wantFiles := []source.LogFile{
-		{Path: messagesRotated, Node: "node-1"},
-		{Path: messages, Node: "node-1"},
+		{Path: messagesRotated, Node: "node-1", LastTime: lastLine("07:24:35")},
+		{Path: messages, Node: "node-1", LastTime: lastLine("07:24:38.95")},
 		{Path: "nodes/node-2.zip/node-2/logs/messages-20250608.xz", Node: "node-2", Skip: "compressed"},
 	}
 	if !slices.Equal(kernelLogs.Files, wantFiles) {
@@ -459,12 +476,12 @@ func TestBuildDeviceMapperDevices(t *testing.T) {
 
 	imLogs := got.LogSources[2]
 	wantFiles := []source.LogFile{
-		{Path: gonePodLog},
-		{Path: v1PodLog, Node: "node-1"},
-		{Path: oldNodeFile, Node: "node-1"},
-		{Path: nodeFile, Node: "node-1"},
+		{Path: gonePodLog, LastTime: lastLine("07:20:00")},
+		{Path: v1PodLog, Node: "node-1", LastTime: lastLine("07:20:00")},
+		{Path: oldNodeFile, Node: "node-1", LastTime: lastLine("07:24:39")},
+		{Path: nodeFile, Node: "node-1", LastTime: lastLine("07:30:00")},
 		{Path: v2PodLog, Node: "node-1", Skip: instancemanager.SkipNodeFileRead},
-		{Path: node2PodLog, Node: "node-2"},
+		{Path: node2PodLog, Node: "node-2", LastTime: lastLine("07:20:00")},
 	}
 	if imLogs.Source != event.SourceIM || !slices.Equal(imLogs.Files, wantFiles) {
 		t.Errorf("im logs = %s with files\n%v\nwant im with\n%v", imLogs.Source, imLogs.Files, wantFiles)
@@ -816,7 +833,7 @@ func TestBuildSPDKLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	spdkLogs := got.LogSources[3]
-	wantFiles := []source.LogFile{{Path: spdkLog, Node: "node-1"}}
+	wantFiles := []source.LogFile{{Path: spdkLog, Node: "node-1", LastTime: lastLine("07:30:02")}}
 	if spdkLogs.Source != event.SourceSPDK || !slices.Equal(spdkLogs.Files, wantFiles) {
 		t.Errorf("spdk logs = %s with files %v, want spdk with %v", spdkLogs.Source, spdkLogs.Files, wantFiles)
 	}

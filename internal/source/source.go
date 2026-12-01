@@ -5,7 +5,11 @@
 // Longhorn program wrote.
 package source
 
-import "github.com/c3y1huang/longhorn-timeline/internal/event"
+import (
+	"time"
+
+	"github.com/c3y1huang/longhorn-timeline/internal/event"
+)
 
 // Logs is one kind of log, with its files in the bundle.
 type Logs struct {
@@ -21,6 +25,13 @@ type LogFile struct {
 	// Skip is the reason why the tool does not read the file.
 	// It is empty when the tool reads the file.
 	Skip string `json:"skip,omitempty"`
+
+	// LastTime is the latest time on a line of the file, in UTC. The log
+	// says nothing about what happened after this time: the program
+	// wrote no line, or the log was cut off. Only the show
+	// command sets it, for a file that it read. It is zero for a file
+	// that has no line with a time.
+	LastTime time.Time `json:"lastTime,omitzero"`
 }
 
 // Skipped returns the number of files that the tool does not read.

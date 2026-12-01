@@ -14,6 +14,7 @@ import (
 
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
 	"github.com/c3y1huang/longhorn-timeline/internal/resolve"
+	"github.com/c3y1huang/longhorn-timeline/internal/source"
 	"github.com/c3y1huang/longhorn-timeline/internal/timeline"
 )
 
@@ -24,13 +25,16 @@ const timeFormat = "2006-01-02T15:04:05.000Z"
 // outOfOrderNote explains the * that Text puts after a time.
 const outOfOrderNote = "* The time is earlier than a previous event from the same log file."
 
-// logSourceNotes explains three columns of the log source table.
+// logSourceNotes explains four columns of the log source table.
 const logSourceNotes = `LEFT OUT        manager, im, spdk: log lines that mention the volume but are not events
                 kernel: lines about a device of the volume that are not events
 NOT LINKED      kernel lines about a device problem or a filesystem; the tool does not
                 know the volume
 OTHER PROGRAMS  system log lines from other programs that mention the volume; the
                 tool reads only kernel lines. Often etcd and kubelet messages.
+LOGS END        time of the last line that the tool read, from the node whose log
+                ends first to the node whose log ends last. After that time a log
+                says nothing: the program wrote no line, or the log was cut off.
 `
 
 // kernelDroppedNote explains the "Kernel dropped" lines.
@@ -96,11 +100,11 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //	          dm-1 on node-1, from 2026-11-25T07:34:03.559Z
 //	Events:   29
 //
-//	LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS
-//	manager     5      0        21      60        -           -
-//	kernel      3      1        8       0         0           6
-//	im          9      3        0       126       -           -
-//	spdk        3      0        0       31        -           -
+//	LOG SOURCE  FILES  SKIPPED  EVENTS  LEFT OUT  NOT LINKED  OTHER PROGRAMS  LOGS END
+//	manager     5      0        21      60        -           -               2026-11-25T07:33:45.765Z to 2026-11-25T07:33:59.737Z
+//	kernel      3      1        8       0         0           6               2026-11-25T07:34:08.549Z to 2026-11-25T07:34:09.120Z
+//	im          9      3        0       126       -           -               2026-11-25T07:34:07.901Z to 2026-11-25T07:34:08.377Z
+//	spdk        3      0        0       31        -           -               2026-11-25T07:20:06.010Z
 //
 //	LEFT OUT        manager, im, spdk: log lines that mention the volume but are not events
 //	                kernel: lines about a device of the volume that are not events
@@ -108,6 +112,9 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //	                know the volume
 //	OTHER PROGRAMS  system log lines from other programs that mention the volume; the
 //	                tool reads only kernel lines. Often etcd and kubelet messages.
+//	LOGS END        time of the last line that the tool read, from the node whose log
+//	                ends first to the node whose log ends last. After that time a log
+//	                says nothing: the program wrote no line, or the log was cut off.
 //
 //	No kernel log:  node-3 (no system log)
 //
@@ -132,6 +139,8 @@ func deviceLines(devices []timeline.DeviceMapperDevice) string {
 //     that ContentsText prints. FILES includes the files that the tool
 //     does not read, and SKIPPED is the number of those files.
 //   - A dash stands for a number that a log source does not have.
+//   - LOGS END has one time if the logs of all nodes end at the same
+//     time, and a dash if the tool read no line with a time. See logsEnd.
 //   - The "No kernel log" lines are left out if the tool read a kernel log
 //     of every node.
 //   - The "Kernel dropped" lines come after the "No kernel log" lines.
@@ -184,11 +193,11 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 	// Each table buffers its rows to find the width of each column.
 	// A write error shows up in Flush.
 	sources := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(sources, "LOG SOURCE\tFILES\tSKIPPED\tEVENTS\tLEFT OUT\tNOT LINKED\tOTHER PROGRAMS")
+	fmt.Fprintln(sources, "LOG SOURCE\tFILES\tSKIPPED\tEVENTS\tLEFT OUT\tNOT LINKED\tOTHER PROGRAMS\tLOGS END")
 	for _, logs := range t.LogSources {
-		fmt.Fprintf(sources, "%s\t%d\t%d\t%d\t%d\t%s\t%s\n",
+		fmt.Fprintf(sources, "%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n",
 			logs.Source, len(logs.Files), logs.Skipped(), logs.Events, logs.LinesLeftOut,
-			numberOrDash(logs.LinesNotLinked), numberOrDash(logs.LinesFromOtherPrograms))
+			numberOrDash(logs.LinesNotLinked), numberOrDash(logs.LinesFromOtherPrograms), logsEnd(logs.Files))
 	}
 	if err := sources.Flush(); err != nil {
 		return err
@@ -230,6 +239,56 @@ func Text(w io.Writer, t *timeline.Timeline) error {
 		return err
 	}
 	return nil
+}
+
+// logsEnd says when the logs of a log source end, for the LOGS END column.
+// The log of a node ends with the last line of its newest file. The text
+// has the end of the node whose log ends first, and of the node whose log
+// ends last:
+//
+//	2026-11-25T07:33:45.765Z to 2026-11-25T07:33:59.737Z
+//
+// It is one time if both are the same, and a dash if no file has a time.
+// See source.LogFile.
+//
+// A file with no known node counts as a node of its own.
+//
+// The time does not say why a log ends there. A pod log ends when the
+// bundle is collected. A program that had nothing to write also has an
+// early last line.
+func logsEnd(files []source.LogFile) string {
+	endOfNode := map[string]time.Time{}
+	for _, f := range files {
+		if f.LastTime.IsZero() {
+			continue
+		}
+		node := f.Node
+		if node == "" {
+			// A node name has no slash, so the path cannot be one.
+			node = f.Path
+		}
+		if f.LastTime.After(endOfNode[node]) {
+			endOfNode[node] = f.LastTime
+		}
+	}
+
+	var first, last time.Time
+	for _, end := range endOfNode {
+		if first.IsZero() || end.Before(first) {
+			first = end
+		}
+		if end.After(last) {
+			last = end
+		}
+	}
+	switch {
+	case first.IsZero():
+		return "-"
+	case first.Equal(last):
+		return first.UTC().Format(timeFormat)
+	default:
+		return first.UTC().Format(timeFormat) + " to " + last.UTC().Format(timeFormat)
+	}
 }
 
 // numberOrDash returns the number as text, or a dash if the log source does

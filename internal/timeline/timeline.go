@@ -41,7 +41,9 @@ type Timeline struct {
 	// LogSources has one entry for each kind of log, in the order of
 	// Sources: the longhorn-manager logs, the kernel logs, the
 	// instance-manager logs, and the spdk_tgt logs. An entry says which
-	// files the bundle has and what the tool found in them.
+	// files the bundle has and what the tool found in them. Each file
+	// that the tool read has the time of its last line: the timeline
+	// cannot show what happened after the logs end.
 	LogSources []LogSource `json:"logSources"`
 
 	// ShownSources lists the log sources whose events are in Events. It
@@ -415,9 +417,11 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 	for _, file := range files {
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
+		var last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			entry, parsed := logline.Parse(line.Text)
 			if parsed {
+				last = later(last, entry.Time)
 				if e, ok := manager.Match(entry, v); ok {
 					// Match does not know where the line came from.
 					e.Node, e.File, e.Line, e.Raw = file.Node, line.File, line.Number, line.Text
@@ -440,9 +444,18 @@ func readManagerLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Ev
 		if err != nil {
 			return logs, nil, err
 		}
+		logs.Files[len(logs.Files)-1].LastTime = last
 	}
 	logs.Events = len(events)
 	return logs, events, nil
+}
+
+// later returns the later one of two times.
+func later(x, y time.Time) time.Time {
+	if y.After(x) {
+		return y
+	}
+	return x
 }
 
 // instanceManagerLogs is what readInstanceManagerLogs found.
@@ -527,8 +540,10 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 			}
 		}
 
+		var last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			if entry, parsed := instancemanager.Parse(line.Text); parsed {
+				last = later(last, entry.Time)
 				if instancemanager.IsStart(entry) {
 					if file.DataEngine == "" || file.DataEngine == v.DataEngine {
 						result.starts = append(result.starts, Start{
@@ -563,6 +578,7 @@ func readInstanceManagerLogs(b *bundle.Bundle, v *resolve.Volume) (instanceManag
 		if err != nil {
 			return result, err
 		}
+		logs.Files[len(logs.Files)-1].LastTime = last
 	}
 	collect()
 	logs.Events = len(result.events)
@@ -650,8 +666,12 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 			continue
 		}
 
+		var last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			kernelLine, kind := kernel.ParseLine(line.Text)
+			// The file ends with its last line, whatever program wrote
+			// that line.
+			last = later(last, kernelLine.Time)
 			switch kind {
 			case kernel.LineNotParsed:
 				logs.LinesNotParsed++
@@ -695,6 +715,7 @@ func readKernelLogs(b *bundle.Bundle, v *resolve.Volume, deviceMapperDevices map
 		if err != nil {
 			return logs, nil, nil, nil, err
 		}
+		logs.Files[len(logs.Files)-1].LastTime = last
 	}
 	logs.Events = len(events)
 	return logs, events, dropped, boots, nil
@@ -718,6 +739,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 	for _, file := range files {
 		logs.Files = append(logs.Files, source.LogFile{Path: file.Path, Node: file.Node})
 
+		var last time.Time
 		err := b.ReadLines(file.Path, func(line bundle.Line) error {
 			// A line without a time is an empty line or the JSON text
 			// of an answer. See spdk.ParseLine.
@@ -725,6 +747,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 			if !parsed {
 				return nil
 			}
+			last = later(last, spdkLine.Time)
 			if spdk.IsStart(spdkLine) {
 				if v.DataEngine == spdk.DataEngine {
 					starts = append(starts, Start{
@@ -746,6 +769,7 @@ func readSPDKLogs(b *bundle.Bundle, v *resolve.Volume) (LogSource, []event.Event
 		if err != nil {
 			return logs, nil, nil, err
 		}
+		logs.Files[len(logs.Files)-1].LastTime = last
 	}
 	logs.Events = len(events)
 	return logs, events, starts, nil

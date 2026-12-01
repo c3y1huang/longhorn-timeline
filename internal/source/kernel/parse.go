@@ -73,7 +73,8 @@ var threadPrefix = regexp.MustCompile(`^\[ *[TC]\d+\] ?`)
 //
 // For LineKernel and LineRepeated, ParseLine also returns the time and the
 // message. It removes the thread prefix and the spaces at the start of the
-// message. For the other kinds, the returned Line is empty.
+// message. For LineOtherProgram, the returned Line has the time only. For
+// LineNotParsed, it is empty.
 func ParseLine(text string) (Line, LineKind) {
 	stamp, rest, _ := strings.Cut(text, " ")
 	t, ok := parseTime(stamp)
@@ -87,7 +88,7 @@ func ParseLine(text string) (Line, LineKind) {
 
 	message, ok := strings.CutPrefix(rest, kernelProgram)
 	if !ok {
-		return Line{}, LineOtherProgram
+		return Line{Time: t}, LineOtherProgram
 	}
 	if prefix := threadPrefix.FindStringIndex(message); prefix != nil {
 		message = message[prefix[1]:]
