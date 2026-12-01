@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
@@ -32,8 +33,12 @@ func TestBuild(t *testing.T) {
 			"  status:\n    robustness: healthy\n    state: attached\n",
 		crDir + "engines.yaml": "items:\n- metadata:\n    name: vol-1-e-0\n  spec:\n    volumeName: vol-1\n",
 		podsFile:               podsYAML,
-		managerLog:             "",
-		imPodLog:               "",
+		// The second line has the earliest time of the file.
+		managerLog: "2026-11-25T07:20:05.000Z time=\"2026-11-25T07:20:05Z\" level=info msg=\"Starting\"\n" +
+			"2026-11-25T07:20:01.000Z time=\"2026-11-25T07:20:01Z\" level=info msg=\"Listening\"\n" +
+			"a line with no time\n" +
+			"2026-11-25T07:33:40.500Z time=\"2026-11-25T07:33:40.5Z\" level=info msg=\"Stopping\"\n",
+		imPodLog: "",
 	}, map[string][]string{
 		"node-1": {"logs/messages", "logs/messages-20250608.xz", "logs/dmesg.log", "logs/instance-manager-v2.log", "logs/spdk_tgt.log"},
 	})
@@ -50,8 +55,14 @@ func TestBuild(t *testing.T) {
 			{Name: "vol-1", State: "attached", Robustness: "healthy", DataEngine: "v2", Node: "node-1", Engines: 1},
 		},
 		LogSources: []source.Logs{
+			// A file with no line that has a time, and a file that the
+			// tool does not read, have no times.
 			{Source: event.SourceManager, Files: []source.LogFile{
-				{Path: managerLog, Node: "node-1"},
+				{
+					Path: managerLog, Node: "node-1",
+					FirstTime: time.Date(2026, 11, 25, 7, 20, 1, 0, time.UTC),
+					LastTime:  time.Date(2026, 11, 25, 7, 33, 40, 500000000, time.UTC),
+				},
 			}},
 			{Source: event.SourceKernel, Files: []source.LogFile{
 				{Path: "nodes/node-1.zip/node-1/logs/messages-20250608.xz", Node: "node-1", Skip: "compressed"},

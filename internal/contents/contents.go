@@ -5,6 +5,7 @@ package contents
 import (
 	"errors"
 	"io/fs"
+	"time"
 
 	"github.com/c3y1huang/longhorn-timeline/internal/bundle"
 	"github.com/c3y1huang/longhorn-timeline/internal/event"
@@ -12,6 +13,7 @@ import (
 	"github.com/c3y1huang/longhorn-timeline/internal/source"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/instancemanager"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/kernel"
+	"github.com/c3y1huang/longhorn-timeline/internal/source/logline"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/manager"
 	"github.com/c3y1huang/longhorn-timeline/internal/source/spdk"
 )
@@ -34,11 +36,17 @@ type Contents struct {
 	// LogSources has one entry for each kind of log: the longhorn-manager
 	// logs, the kernel logs, the instance-manager logs, and the spdk_tgt
 	// logs. An entry lists the files in the bundle, also the ones that the
-	// tool does not read.
+	// tool does not read. A file that the tool reads has the earliest and
+	// the latest time on its lines: the file says nothing about the time
+	// before and after them.
 	LogSources []source.Logs `json:"logSources"`
 }
 
 // Build reads the bundle and returns its contents.
+//
+// It reads every line of every log file that the tool reads, to find the
+// first and the last time of the file. So it takes about as long as the
+// timeline of one volume.
 //
 // The lists in the result are never nil, so that they print as an empty
 // list in JSON.
@@ -100,5 +108,39 @@ func Build(b *bundle.Bundle) (*Contents, error) {
 	}
 
 	c.LogSources = []source.Logs{managerLogs, kernelLogs, imLogs, spdkLogs}
+
+	// Each kind of log has its own form of a line. These are the same
+	// forms that the timeline reads.
+	lineTimes := []func(text string) time.Time{
+		func(text string) time.Time { entry, _ := logline.Parse(text); return entry.Time },
+		func(text string) time.Time { line, _ := kernel.ParseLine(text); return line.Time },
+		func(text string) time.Time { entry, _ := instancemanager.Parse(text); return entry.Time },
+		func(text string) time.Time { line, _ := spdk.ParseLine(text); return line.Time },
+	}
+	for i, lineTime := range lineTimes {
+		if err := readTimes(b, c.LogSources[i].Files, lineTime); err != nil {
+			return nil, err
+		}
+	}
 	return c, nil
+}
+
+// readTimes sets the first and the last time of each file that the tool
+// reads. lineTime returns the time of one line, or the zero time for a
+// line that has no time.
+func readTimes(b *bundle.Bundle, files []source.LogFile, lineTime func(text string) time.Time) error {
+	for i := range files {
+		file := &files[i]
+		if file.Skip != "" {
+			continue
+		}
+		err := b.ReadLines(file.Path, func(line bundle.Line) error {
+			file.AddTime(lineTime(line.Text))
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

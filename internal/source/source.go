@@ -27,17 +27,30 @@ type LogFile struct {
 	Skip string `json:"skip,omitempty"`
 
 	// FirstTime is the earliest time on a line of the file, in UTC. The
-	// file says nothing about what happened before this time. Only the
-	// show command sets it, for a file that it read. It is zero for a
-	// file that has no line with a time.
+	// file says nothing about what happened before this time. It is
+	// zero for a file that the tool does not read, and for a file that
+	// has no line with a time.
 	FirstTime time.Time `json:"firstTime,omitzero"`
 
 	// LastTime is the latest time on a line of the file, in UTC. The log
 	// says nothing about what happened after this time: the program
-	// wrote no line, or the log was cut off. Only the show
-	// command sets it, for a file that it read. It is zero for a file
-	// that has no line with a time.
+	// wrote no line, or the log was cut off. It is zero in the same
+	// cases as FirstTime.
 	LastTime time.Time `json:"lastTime,omitzero"`
+}
+
+// AddTime makes the time of one line of the file a part of FirstTime and
+// LastTime. A zero time is a line with no time, and changes nothing.
+func (f *LogFile) AddTime(t time.Time) {
+	if t.IsZero() {
+		return
+	}
+	if f.FirstTime.IsZero() || t.Before(f.FirstTime) {
+		f.FirstTime = t
+	}
+	if t.After(f.LastTime) {
+		f.LastTime = t
+	}
 }
 
 // Skipped returns the number of files that the tool does not read.

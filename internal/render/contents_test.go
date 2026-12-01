@@ -22,7 +22,7 @@ func testContents() *contents.Contents {
 		},
 		LogSources: []source.Logs{
 			{Source: event.SourceManager, Files: []source.LogFile{
-				{Path: "logs/manager-1.log", Node: "node-1"},
+				{Path: "logs/manager-1.log", Node: "node-1", FirstTime: at("07:17:22.459"), LastTime: at("07:33:45.765")},
 				{Path: "logs/manager-2.log"},
 			}},
 			{Source: event.SourceKernel, Files: []source.LogFile{
@@ -45,6 +45,12 @@ volume-with-a-long-name  detached  faulted     -            -       1        0  
 LOG SOURCE  FILES  SKIPPED
 manager     2      0
 kernel      2      1
+
+LOG SOURCE  NODE    FIRST LINE                LAST LINE                 FILE
+manager     node-1  2026-11-25T07:17:22.459Z  2026-11-25T07:33:45.765Z  logs/manager-1.log
+manager     -       -                         -                         logs/manager-2.log
+kernel      node-1  -                         -                         nodes/node-1.zip/node-1/logs/messages-20250608.xz (not read: compressed)
+kernel      node-1  -                         -                         nodes/node-1.zip/node-1/logs/messages
 `
 	var out bytes.Buffer
 	if err := ContentsText(&out, testContents()); err != nil {
